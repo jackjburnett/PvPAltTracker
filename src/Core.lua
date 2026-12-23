@@ -148,6 +148,11 @@ function A.Command(input)
     if command=="demo" then
         if ui.frame then ui.frame:Hide() end
         A.db=A.db.demo and live or A.Demo(GetServerTime())
+        if A.db.demo then
+            A.db.prefs.hideMinimap=live.prefs.hideMinimap
+            A.db.prefs.minimapAngle=live.prefs.minimapAngle
+        end
+        A.UpdateMinimap()
         ui:Open()
     elseif command=="refresh" then
         if A.db.demo then say("Demo is isolated. Use /pvat demo to return to live data.") return end
@@ -182,6 +187,7 @@ events:SetScript("OnEvent",function(_,event,...)
         return
     end
     if event=="PLAYER_LOGIN" then
+        A.UpdateMinimap()
         expire(GetServerTime())
         for _,e in ipairs({"PLAYER_ENTERING_WORLD","PLAYER_SPECIALIZATION_CHANGED","PLAYER_REGEN_ENABLED",
             "PLAYER_LOGOUT","ITEM_DATA_LOAD_RESULT","PLAYER_AVG_ITEM_LEVEL_UPDATE"}) do register(e) end

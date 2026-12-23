@@ -11,6 +11,8 @@ Track PvP ratings, daily wins, weekly quests and gear costs across your alts in 
 
 ## Getting started
 
-Type `/pvat` to open the tracker. Log in on each alt once to add it to your roster. Open each character's personal bank to include stored gear in your plans.
+Click the minimap icon or type `/pvat` to open the tracker. Right-click the icon for settings, drag it to move it, or untick **Show minimap icon** under **General** to hide it.
+
+Log in on each alt once to add it to your roster. Open each character's personal bank to include stored gear in your plans.
 
 Use `/pvat refresh` to update your current character or `/pvat demo` to try the tracker with a sample roster.

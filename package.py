@@ -2,6 +2,7 @@
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
+import struct
 import subprocess
 import sys
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -25,7 +26,8 @@ assert files and len(set(files)) == len(files)
 assert all(re.fullmatch(r"src/[a-zA-Z]+\.lua", f) for f in files)
 assert set(files) == {f.relative_to(root).as_posix() for f in (root / "src").rglob("*.lua")}
 assert files[-1] == "src/Core.lua"
-runtime = [toc.name, *files]
+logo = "Media/Logo.tga"
+runtime = [toc.name, *files, logo]
 
 # CurseForge checks out the repository, skips dot paths and honours exact
 # ignore paths. Check untracked source too, so this works before the first commit.
@@ -53,15 +55,23 @@ def included(path):
 export = {path for path in paths if included(path)}
 expected = set(runtime)
 assert export == expected, f"CurseForge layout mismatch. Extra {export - expected}, missing {expected - export}"
-print(f"CurseForge layout OK: {addon}/{toc.name} and {len(files)} modules")
+print(f"CurseForge layout OK: {addon}/{toc.name}, {len(files)} modules and {logo}")
 
 # The hosted packager replaces the token with the pushed tag. VERSION supplies
 # the corresponding value for local builds without requiring tags or network.
 content = {f"{addon}/{f}": (root / f).read_bytes() for f in runtime}
 key = f"{addon}/{toc.name}"
 content[key] = content[key].replace(b"@project-version@", version.encode("ascii"))
-for body in content.values():
-    assert body and "\x00" not in body.decode("utf-8") and b"@project-version@" not in body
+for name, body in content.items():
+    if name == f"{addon}/{logo}":
+        # Uncompressed 32-bit true-colour TGA, no colour map or image ID.
+        assert len(body) >= 18 and body[:3] == b"\x00\x00\x02", f"Invalid TGA header in {name}"
+        width, height, depth, flags = struct.unpack_from("<HHBB", body, 12)
+        assert depth == 32 and flags in (0x08, 0x28), f"Expected BGRA with 8-bit alpha in {name}"
+        assert all(n > 0 and (n & (n - 1)) == 0 for n in (width, height)), f"Expected power-of-two dimensions in {name}"
+        assert len(body) == 18 + width * height * 4, f"Invalid TGA pixel data length in {name}"
+    else:
+        assert body and "\x00" not in body.decode("utf-8") and b"@project-version@" not in body
 target = root / f"{addon}-{version}.zip"
 with ZipFile(target, "w") as archive:
     for name, body in content.items():
@@ -73,5 +83,5 @@ with ZipFile(target) as archive:
     assert archive.testzip() is None
     assert archive.namelist() == list(content)
     assert all(archive.read(name) == content[name] for name in content)
-print(f"Verified {target.name}: {len(files)} Lua modules + TOC, one folder, {target.stat().st_size:,} bytes")
+print(f"Verified {target.name}: {len(files)} Lua modules + TOC + logo, one folder, {target.stat().st_size:,} bytes")
 print("SHA-256", sha256(target.read_bytes()).hexdigest())

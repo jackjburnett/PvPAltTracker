@@ -39,7 +39,7 @@ for k in string.gmatch([[
     SetWordWrap SetNonSpaceWrap SetFontObject SetJustifyH RegisterForClicks SetAutoFocus SetNumeric
     SetMaxLetters SetFocus HighlightText ClearFocus SetFrameLevel SetFrameStrata SetMovable SetResizable
     SetResizeBounds SetClampedToScreen RegisterForDrag EnableMouseWheel SetNormalTexture SetHighlightTexture
-    SetButtonState SetHitRectInsets SetWidth SetHeight SetMaxLines SetChecked SetVertexColor SetTexCoord ClearAllPoints StartMoving StopMovingOrSizing StartSizing
+    SetButtonState SetHitRectInsets SetWidth SetHeight SetMaxLines SetVertexColor SetTexCoord ClearAllPoints StartMoving StopMovingOrSizing StartSizing
 ]],"%S+") do methods[k]=function() end end
 function methods:EnableMouse(v) self.mouse=v end
 function methods:SetColorTexture(...) self.color,self.atlas=table.concat({...},","),nil end
@@ -50,6 +50,10 @@ function methods:SetAlpha(alpha) self.alpha=alpha end
 function methods:SetOwner(owner) self.owner=owner end
 function methods:GetOwner() return self.owner end
 function methods:SetTexture(t) self.texture=t end
+function methods:SetMask(t) self.mask=t end
+function methods:GetChecked() return self.checked end
+function methods:SetChecked(v) self.checked=v end
+function methods:GetEffectiveScale() return .75 end
 function methods:SetRotation(r) self.rotation=r end
 function methods:SetScript(key,fn) self.scripts[key]=fn end
 function methods:GetScript(key) return self.scripts[key] end
@@ -66,6 +70,7 @@ function methods:GetHeight() return self.h end
 function methods:GetCenter() return 600,400 end
 function methods:GetFrameLevel() return 2 end
 function methods:SetPoint(point,x,y,dx,dy)
+    if point=="CENTER" and x==Minimap then self.mapX,self.mapY=dx,dy end
     if point=="TOPLEFT" then
         self.leftOffset=type(x)=="number" and x or dx or 0
     end
@@ -76,7 +81,10 @@ function methods:GetTop() return 900-(self.y or 0) end
 function methods:GetBottom() return self:GetTop()-self.h end
 function methods:SetEnabled(v) self.enabled=v end
 function methods:HookScript(key,fn) self.scripts[key]=fn end
-function methods:SetShown(v) self.shown=v end
+function methods:SetShown(v)
+    if self.shown==v then return end
+    if v then self:Show() else self:Hide() end
+end
 function methods:Show() self.shown=true if self.scripts.OnShow then self.scripts.OnShow(self) end end
 function methods:IsShown() return self.shown end
 function methods:Hide() self.shown=false if self.scripts.OnHide then self.scripts.OnHide(self) end end
@@ -86,6 +94,7 @@ function methods:AddLine(s) assert(type(s)=="string") end
 function CreateFrame(kind,name,parent,template)
     local f=setmetatable({parent=parent,scripts={},events={},shown=true},{__index=methods})
     f.kind,f.template=kind,template
+    if name then _G[name]=f end
     if template=="BasicFrameTemplateWithInset" then
         f.TitleText=CreateFrame()
         f.CloseButton=CreateFrame()
@@ -109,6 +118,8 @@ function methods:CreateTexture(name,layer,template,sublevel)
 end
 UIParent=CreateFrame()
 UIParent:SetSize(1600,900)
+Minimap=CreateFrame()
+Minimap:SetSize(198,198)
 GameTooltip=CreateFrame()
 SettingsPanel=CreateFrame()
 local canvas
@@ -124,6 +135,7 @@ Settings={
 local function option(key)
     local b=assert(canvas.controls[key],key)
     assert(b.enabled~=false)
+    if b.kind=="CheckButton" then b:SetChecked(not b:GetChecked()) end
     b.scripts.OnClick(b)
 end
 local function canvasLeft(frame)
@@ -164,6 +176,56 @@ event("PVP_RATED_STATS_UPDATE")
 for i=1,30 do event("BAG_UPDATE_DELAYED") event("QUEST_LOG_UPDATE") end
 flush()
 local db=PvPAltTrackerDB
+local mapButton=assert(PvPAltTrackerMinimapButton)
+do
+    assert(mapButton.parent==Minimap and mapButton.shown and not mapButton.scripts.OnUpdate)
+    local logo=mapButton.textures[1]
+    assert(logo.mask=="Interface\\CharacterFrame\\TempPortraitAlphaMask")
+    assert(logo.texture=="Interface\\AddOns\\PvPAltTracker\\Media\\Logo")
+    assert(mapButton.textures[2].texture=="Interface\\Minimap\\MiniMap-TrackingBorder")
+    mapButton.scripts.OnEnter()
+    assert(GameTooltip.shown and GameTooltip.owner==mapButton)
+    mapButton.scripts.OnLeave()
+    assert(not GameTooltip.shown)
+    -- A right-click must work before the main window has ever been created.
+    mapButton.scripts.OnClick(mapButton,"RightButton")
+    local toggle=canvas.controls.minimap
+    assert(canvas.shown and not A.UI.frame and toggle.parent==canvas.controls.Blizzard.parent)
+    assert(toggle.template=="UICheckButtonTemplate" and toggle.checked)
+    option("minimap")
+    assert(db.prefs.hideMinimap and not mapButton.shown and not toggle.checked)
+    closeOptions()
+    A.UI:Settings()
+    assert(not toggle.checked)
+    option("minimap")
+    assert(mapButton.shown and toggle.checked and not db.prefs.hideMinimap)
+    closeOptions()
+    combat=true
+    mapButton.scripts.OnClick(mapButton,"LeftButton")
+    mapButton.scripts.OnClick(mapButton,"RightButton")
+    assert(not A.UI.frame and not canvas.shown)
+    combat=false
+    mapButton.scripts.OnClick(mapButton,"LeftButton")
+    assert(A.UI.frame.shown)
+    mapButton.scripts.OnClick(mapButton,"LeftButton")
+    assert(not A.UI.frame.shown)
+    -- At 75% scale this is exactly northeast of the minimap's centre.
+    function GetCursorPosition() return 525,375 end
+    mapButton.scripts.OnEnter()
+    mapButton.scripts.OnDragStart()
+    assert(not GameTooltip.shown)
+    mapButton.scripts.OnUpdate()
+    mapButton.scripts.OnDragStop()
+    assert(not mapButton.scripts.OnUpdate and math.abs(db.prefs.minimapAngle-45)<.001)
+    assert(math.abs(mapButton.mapX-104/math.sqrt(2))<.001)
+    assert(math.abs(mapButton.mapY-mapButton.mapX)<.001)
+    function GetMinimapShape() return "SQUARE" end
+    Minimap:SetSize(220,220)
+    assert(math.abs(mapButton.mapX-115)<.001 and math.abs(mapButton.mapY-115)<.001)
+    GetMinimapShape=nil
+    Minimap:SetSize(198,198)
+    assert(math.abs(mapButton.mapX-104/math.sqrt(2))<.001)
+end
 local c=db.chars["Player-1"]
 assert(c.spec==64 and c.season=="11:2" and scans==1)
 assert(c.ratings.two.value==101 and c.ratings.blitz.value==909)
@@ -339,6 +401,10 @@ assert(#chat>10)
 A.Command("demo")
 assert(A.db~=db and #A.Roster(A.db)==24)
 local demo=A.db
+assert(demo.prefs.minimapAngle==db.prefs.minimapAngle)
+mapButton.scripts.OnClick(mapButton,"RightButton")
+option("minimap") closeOptions()
+assert(not mapButton.shown and not db.prefs.hideMinimap)
 local example=A.GetPlan(demo.chars["demo-1"])
 assert(example.heraldry.buy==6 and example.conquest.cost==1050 and example.conquest.net==625)
 assert(example.owned==example.slots and example.finished==example.targets-1)
@@ -608,6 +674,7 @@ ui:Switch("Gear","demo-2")
 assert(not find("1/2 gemmed").action and find("1/2 gemmed").tip():find("1 empty",1,true))
 A.Command("debug")
 A.Command("demo")
+assert(mapButton.shown and math.abs(mapButton.mapX-104/math.sqrt(2))<.001)
 assert(A.db==db and next(c.choices)==nil and not db.prefs.columns.two and #A.Roster(db)==1)
 A.Manual(c,"bg","done")
 now=now+22
@@ -621,4 +688,18 @@ assert(c.stale and db.unsupported and c.season=="11:2")
 local fresh=A.Visit(db,c.guid,db.season)
 assert(fresh.archive.season=="11:2" and fresh.review and fresh.choices[1].mode=="craft")
 assert(not fresh.items and not fresh.ratings and not fresh.archive.archive)
-output("Integration OK: TOC, events, combat, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity colours, hover layering and cleanup, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")
+-- Boot the minimap module again from a saved profile with the icon hidden.
+local saved=A.Copy(db)
+saved.prefs.hideMinimap=true
+local reload={db=A.Database(saved)}
+assert(loadfile("src/Minimap.lua"))("PvPAltTracker",reload)
+reload.UpdateMinimap()
+local restored=PvPAltTrackerMinimapButton
+assert(restored~=mapButton and not restored.shown)
+reload.db.prefs.hideMinimap=nil
+reload.UpdateMinimap()
+assert(restored.shown and math.abs(restored.mapX-mapButton.mapX)<.001)
+restored.scripts.OnDragStart()
+restored:Hide()
+assert(not restored.scripts.OnUpdate)
+output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity colours, hover layering and cleanup, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")

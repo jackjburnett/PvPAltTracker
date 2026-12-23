@@ -2,6 +2,7 @@
 ## Title: PvP Alt Tracker
 ## Notes: PvP ratings, daily rewards, weekly quests and gear plans for your roster.
 ## Author: Karvel
+## IconTexture: Interface\AddOns\PvPAltTracker\Media\Logo
 ## Version: @project-version@
 ## OptionalDeps: EllesmereUI
 ## SavedVariables: PvPAltTrackerDB
@@ -18,4 +19,5 @@ src\Window.lua
 src\Columns.lua
 src\Gear.lua
 src\Options.lua
+src\Minimap.lua
 src\Core.lua

@@ -70,22 +70,26 @@ local function navigation(name,index)
         end
     end
 end
-local function column(parent,col,x,y,width)
+local function checkbox(parent,id,text,title,x,y,width)
     local b=CreateFrame("CheckButton",nil,parent,"UICheckButtonTemplate")
-    controls[col.id]=b
+    controls[id]=b
     b:SetSize(24,24)
     b:SetPoint("TOPLEFT",x,-y)
     b:SetHitRectInsets(0,24-width,0,0)
-    local l=label(b,col.label,27,5,"GameFontHighlight")
+    local l=label(b,text,27,5,"GameFontHighlight")
     l:SetWordWrap(false)
     l:SetWidth(width-28)
     l:SetJustifyH("LEFT")
     b:SetScript("OnEnter",function()
         GameTooltip:SetOwner(b,"ANCHOR_RIGHT")
-        GameTooltip:AddLine(col.title,1,.82,0,true)
+        GameTooltip:AddLine(title,1,.82,0,true)
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    return b
+end
+local function column(parent,col,x,y,width)
+    local b=checkbox(parent,col.id,col.label,col.title,x,y,width)
     b:SetScript("OnClick",function()
         local hidden=A.db.prefs.columns
         hidden[col.id]=not hidden[col.id] or nil
@@ -119,12 +123,19 @@ local function makeGeneral(general)
         end
     end
     label(general,"EllesmereUI requires third-party skins to be enabled.",16,83,"GameFontHighlightSmall")
-    label(general,"Hidden characters",16,142,"GameFontNormalLarge")
-    local names=label(general,"",16,171,"GameFontHighlight")
+    local minimap=checkbox(general,"minimap","Show minimap icon",
+        "Left-click the icon to toggle the tracker. Right-click for settings. Drag to move it.",16,110,190)
+    minimap:SetScript("OnClick",function(self)
+        A.db.prefs.hideMinimap=not self:GetChecked() or nil
+        A.UpdateMinimap()
+    end)
+    refreshers[#refreshers+1]=function() minimap:SetChecked(not A.db.prefs.hideMinimap) end
+    label(general,"Hidden characters",16,162,"GameFontNormalLarge")
+    local names=label(general,"",16,191,"GameFontHighlight")
     names:SetWidth(420)
     names:SetJustifyH("LEFT")
     names:SetMaxLines(3)
-    local restore=push(general,"restore","Restore all",16,228,140,function()
+    local restore=push(general,"restore","Restore all",16,248,140,function()
         for _,c in pairs(A.db.chars) do c.hidden=nil end
     end)
     refreshers[#refreshers+1]=function()
