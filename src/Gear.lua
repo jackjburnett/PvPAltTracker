@@ -6,7 +6,7 @@ local targets={"keep","conquest","craft","bloody","honor","replacement"}
 local modes={keep="Keep",conquest="Conquest",craft="Crafted",bloody="Bloody Tokens",honor="Honor",
     replacement="Conq Replacement",ignore="-"}
 local modeHelp={
-    keep="Keep the equipped item. Click an item to pin an exact piece.",
+    keep="Keep the equipped item.",
     conquest="Plan for Conquest gear or current PvP tier.",
     craft="Plan for crafted PvP gear. Costs are shown in Heraldry units.",
     bloody="Plan for Bloody Token gear. Some slots have no vendor item.",
@@ -186,7 +186,7 @@ local function slotTip(r)
     elseif (r.empty or 0)>0 then missing[#missing+1]=r.empty==1 and "1 gem" or r.empty.." gems" end
     return paint("ffda65","Missing "..table.concat(missing,", ")..".")
 end
-local function rowTip(c,r)
+local function rowTip(c,r,columns)
     local t={A.SlotNames[r.slot].."  /  "..modes[r.target],slotTip(r),modeHelp[r.target]}
     if r.choice.pin then t[#t+1]="Pinned: "..(r.done and itemName(r.best) or "Item unavailable") end
     if r.choice.replace and r.target~="replacement" then t[#t+1]="Current candidates excluded." end
@@ -204,8 +204,8 @@ local function rowTip(c,r)
     if r.deferred and r.socket=="none" then t[#t+1]="Setting deferred until replacement is equipped." end
     if r.issue then t[#t+1]=paint(C.warn,r.issue) end
     if r.owned then t[#t+1]="Counted in ownership: "..itemName(r.owned) end
-    t[#t+1]="Click the slot or target to choose. Right-click either to reset."
-    if r.mode~="keep" and r.mode~="ignore" then t[#t+1]="Click Cost to adjust the price." end
+    t[#t+1]="Click the slot to choose a target. Right-click to reset."
+    if columns.cost and r.mode~="keep" and r.mode~="ignore" then t[#t+1]="Click Cost to adjust the price." end
     return table.concat(t,"\n")
 end
 
@@ -304,6 +304,60 @@ local function chooseCharacter(c,b)
     UI:Menu("Characters",entries,b)
 end
 
+-- The settings checkboxes and the table share a single column order.
+local function gearColumn(key,label,title,width,compact)
+    return {id="g_"..key,key=key,label=label,title=title,width=width,compact=compact}
+end
+A.GearColumns={
+    gearColumn("item","Item name","The equipped or best owned item, based on the selected gear view.",0,0),
+    gearColumn("wearing","Equipped status","Whether the best owned item is currently worn. Only available in Best owned.",86,68),
+    gearColumn("level","Item level","Item level and verified PvP scaling when space permits.",84,41),
+    gearColumn("target","Target","Click a target in Gear to change it. Right-click to restore the default.",150,122),
+    gearColumn("cost","Cost","Price before shared credits and balances. Click a cost in Gear to override it.",107,85),
+    gearColumn("enchant","Enchant","Permanent enhancements, including leg kits, spellthread and runeforges.",94,74),
+    gearColumn("socket","Socket","Gems and sockets on the selected item. Totals always use equipped gear.",102,85),
+}
+
+local function gearLayout(ui,space,narrow,best)
+    local hidden=A.db.prefs.columns
+    local slot={width=narrow and 73 or 86,heading="Slot",tip=slotLegend,align="LEFT"}
+    local visible,columns={slot},{slot=slot}
+    local spare=space-slot.width
+    for _,def in ipairs(A.GearColumns) do
+        local key=def.key
+        if not hidden[def.id] and (key~="wearing" or best) then
+            local col={width=narrow and def.compact or def.width,heading=def.label}
+            if key=="item" then
+                col.align="LEFT"
+                col.heading=best and "Best owned" or "Equipped"
+                col.tip=best and "Best owned\nBest match across equipment, bags and the last bank scan."
+                    or "Equipped\nThe item worn in this slot at the last scan."
+            elseif key=="wearing" then
+                col.heading="Equipped"
+            elseif key=="level" then
+                col.heading=narrow and "iLvl" or "iLvl / PvP"
+            end
+            col.tip=col.tip or def.label.."\n"..def.title
+            columns[key]=col
+            visible[#visible+1]=col
+            spare=spare-col.width
+        end
+    end
+
+    -- Let long item names use the spare space. Without item names, share
+    -- it across visible columns, including the always-present Slot column.
+    if columns.item then columns.item.width,spare=spare,0 end
+    local x=11
+    for i,col in ipairs(visible) do
+        local extra=math.floor(spare/(#visible-i+1))
+        spare=spare-extra
+        col.x,col.width=x,col.width+extra
+        ui:Cell(x,131,col.width,23,paint(C.gold,col.heading),"head",nil,col.tip,col.align,"GameFontHighlightSmall")
+        x=x+col.width
+    end
+    return columns
+end
+
 function UI:Gear(c)
     local p=A.GetPlan(c)
     local s,space=p.sockets,self.w-22
@@ -341,30 +395,7 @@ function UI:Gear(c)
         (narrow and "" or "   ·   "..s.deferred.." deferred").."     |     "..gemSummary(s).."   ·   "..
         paint(s.empty>0 and C.gold or C.dim,s.empty.." empty")
     self:Cell(11,104,space,24,A.Icon(A.SettingIcon())..summary,"odd",nil,function() return A.SocketTip(p) end,nil,"GameFontHighlightSmall")
-    local slotWidth,levelWidth,targetWidth,costWidth,enchantWidth,socketWidth=86,84,150,107,94,102
-    if narrow then slotWidth,levelWidth,targetWidth,costWidth,enchantWidth,socketWidth=73,41,122,85,74,85 end
-    local wearingWidth=best and (narrow and 68 or 86) or 0
-    local itemWidth=space-slotWidth-levelWidth-wearingWidth-targetWidth-costWidth-enchantWidth-socketWidth
-    local columns,x={},11
-    local function column(key,title,width,tip,align)
-        columns[key]={x=x,width=width,align=align}
-        self:Cell(x,131,width,23,paint(C.gold,title),"head",nil,tip,align,"GameFontHighlightSmall")
-        x=x+width
-    end
-    column("slot","Slot",slotWidth,slotLegend,"LEFT")
-    column("item",best and "Best owned" or "Equipped",itemWidth,
-        best and "Best owned\nBest match for the target across equipment, bags and the last bank scan."
-            or "Equipped\nThe item worn in this slot at the last scan.","LEFT")
-    if best then
-        column("wearing","Equipped",wearingWidth,"Equipped\nIs the displayed item currently worn?")
-    end
-    column("level",narrow and "iLvl" or "iLvl / PvP",levelWidth,
-        "Item level\nCurrent level of the displayed item and its verified PvP scaling level, when known.")
-    column("target","Target",targetWidth,"Target\nClick to choose a target. Right-click to restore the default.")
-    column("cost","Cost",costWidth,"Cost\nPrice before shared credits and balances. Click to override.")
-    column("enchant","Enchant",enchantWidth,
-        "Enchant\nPermanent enhancements on the displayed item, including leg kits, spellthread and runeforges.")
-    column("socket","Socket",socketWidth,"Socket\nGems and sockets on the displayed item. Totals above always use equipped gear.")
+    local columns=gearLayout(self,space,narrow,best)
 
     local first,last=self:Range(p.slots,math.floor((self.h-191)/23))
     for index=first,last do
@@ -374,6 +405,7 @@ function UI:Gear(c)
         local style=index%2==1 and "odd" or "even"
         local function cell(key,text,click,tip,fill,font)
             local col=columns[key]
+            if not col then return end
             self:Cell(col.x,y,col.width,23,text,fill or style,click,tip,col.align,font or "GameFontHighlightSmall")
         end
         local function open(mouse,b)
@@ -385,7 +417,7 @@ function UI:Gear(c)
                 editTarget(c,r,b)
             end
         end
-        local function tooltip() return rowTip(c,r) end
+        local function tooltip() return rowTip(c,r,columns) end
         local i,details=r.equipped,r
         if best then i,details=r.best,r.bestDetails or r end
         local function info() return itemTip(c,i) end
@@ -395,7 +427,7 @@ function UI:Gear(c)
         cell("slot",A.SlotNames[slot],open,tooltip,slotStyle[r.slotStatus])
         cell("item",itemName(i),canPin and pins or nil,canPin and items or nil,nil,
             not narrow and "GameFontHighlight" or nil)
-        if best then
+        if columns.wearing then
             local worn=i and i.loc=="equip"
             local status=worn and paint(C.good,"Yes") or i and paint(C.warn,"No") or paint(C.dim,"-")
             local function location()
@@ -413,6 +445,11 @@ function UI:Gear(c)
         cell("socket",socketText(details),nil,
             details.socket and function() return socketTip(r,i,details) end or nil)
     end
-    self:Footer(first.."-"..last.." / "..p.slots.."   ·   Click target to edit   ·   Right-click to reset   ·   Click item to pin   ·   Click cost to adjust",
-        "Gear plan\nSlot colours and totals use equipped gear. Enchant and Socket describe the displayed item.\nReady means owned, including bags and cached bank. * Socket deferred.\nPrices precede shared credits and balances.")
+    local hints={first.."-"..last.." / "..p.slots,"Click slot to edit","Right-click to reset"}
+    if columns.item then hints[#hints+1]="Click item to pin" end
+    if columns.cost then hints[#hints+1]="Click cost to adjust" end
+    local help="Gear plan\nSlot colours reflect equipped gear. Totals follow your plan."
+    if columns.cost then help=help.."\nReady means owned, including bags and cached bank." end
+    if columns.socket then help=help.."\n* Socket deferred until the replacement is equipped." end
+    self:Footer(table.concat(hints,"   ·   "),help)
 end

@@ -587,7 +587,7 @@ function UI:Draw()
     end
     local edge=w-(native and 11 or 46)
     local settingsWidth,refreshWidth=compact and 79 or 92,compact and 85 or 94
-    self:Control(edge-refreshWidth-settingsWidth-3,9,settingsWidth,29,"Settings",false,function() self:Settings() end,"Open settings for appearance, shown columns and gear")
+    self:Control(edge-refreshWidth-settingsWidth-3,9,settingsWidth,29,"Settings",false,function() self:Settings() end,"Open settings for General, Overview, Activities and Gear")
     self:Control(edge-refreshWidth,9,refreshWidth,29,db.demo and "Exit demo" or "Refresh",false,
         function() A.Command(db.demo and "demo" or "refresh") end,
         db.demo and "Discard demo edits" or "Refresh logged-in character\nOffline data is unchanged.")

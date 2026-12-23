@@ -88,28 +88,36 @@ local function checkbox(parent,id,text,title,x,y,width)
     b:SetScript("OnLeave",function() GameTooltip:Hide() end)
     return b
 end
-local function column(parent,col,x,y,width)
-    local b=checkbox(parent,col.id,col.label,col.title,x,y,width)
-    b:SetScript("OnClick",function()
+-- Register each checkbox with its own page, so showing all columns never
+-- changes another view or resets currency display preferences.
+local function shownColumns(parent,id,y)
+    label(parent,"Shown columns",16,y+4,"GameFontNormalLarge")
+    local keys={}
+    push(parent,id.."All","Show all columns",277,y,159,function()
         local hidden=A.db.prefs.columns
-        hidden[col.id]=not hidden[col.id] or nil
-        changed()
+        for _,key in ipairs(keys) do hidden[key]=nil end
     end)
-    refreshers[#refreshers+1]=function() b:SetChecked(not A.db.prefs.columns[col.id]) end
+    return function(key,text,title,x,top,width)
+        keys[#keys+1]=key
+        local b=checkbox(parent,key,text,title,x,top,width or 210)
+        b:SetScript("OnClick",function(self)
+            A.db.prefs.columns[key]=not self:GetChecked() or nil
+            changed()
+        end)
+        refreshers[#refreshers+1]=function() b:SetChecked(not A.db.prefs.columns[key]) end
+        return b
+    end
 end
-local function currency(parent,key,title,y)
-    label(parent,title,16,y+6,"GameFontHighlight")
-    for index,option in ipairs({"Balance","Needed","Hidden"}) do
-        if key~="cq" or option~="Hidden" then
-            push(parent,key..option,option,137+(index-1)*104,y,100,function()
-                local f=A.db.prefs
-                f.columns[key]=option=="Hidden" or nil
-                if option~="Hidden" then f.needed[key]=option=="Needed" end
-            end,function()
-                local f=A.db.prefs
-                return option==(f.columns[key] and "Hidden" or f.needed[key] and "Needed" or "Balance")
-            end)
-        end
+local function currency(parent,column,col,y)
+    local key=col.id
+    column(key,col.title,"Show "..col.title.." on the overview.",16,y,157)
+    for index,option in ipairs({"Balance","Needed"}) do
+        local b=push(parent,key..option,option,176+(index-1)*132,y,128,function()
+            A.db.prefs.needed[key]=option=="Needed"
+        end,function()
+            return option==(A.db.prefs.needed[key] and "Needed" or "Balance")
+        end)
+        refreshers[#refreshers+1]=function() b:SetEnabled(not A.db.prefs.columns[key]) end
     end
 end
 local function makeGeneral(general)
@@ -150,27 +158,42 @@ local function makeGeneral(general)
         restore:SetEnabled(#hidden>0)
     end
 end
-local function makeColumns(parent)
-    label(parent,"Overview currencies",16,15,"GameFontNormalLarge")
-    currency(parent,"cq","Conquest",46)
-    currency(parent,"honor","Honor",78)
-    currency(parent,"bt","Bloody Tokens",110)
-    label(parent,"Needed shows the amount left to earn after credits and your balance.",16,147,"GameFontHighlightSmall")
-    for i,list in ipairs({A.Overview,A.Dailies,A.WeekliesView}) do
-        local x=({16,153,283})[i]
-        local width=({134,127,182})[i]
-        label(parent,({"Overview","Daily Wins","Weekly Activities"})[i],x,188,"GameFontNormalLarge")
-        local y=217
-        for _,col in ipairs(list) do
-            if not A.WalletKeys[col.id] then
-                column(parent,col,x,y,width)
-                y=y+25
-            end
+local function makeOverview(parent)
+    local column=shownColumns(parent,"overview",12)
+    label(parent,"Rating",16,56,"GameFontNormal")
+    label(parent,"Character",232,56,"GameFontNormal")
+    column("o_ilvl","PvP iLvl","Show PvP item level on the overview.",232,78)
+    label(parent,"Activities",232,116,"GameFontNormal")
+    label(parent,"Currency",16,232,"GameFontNormal")
+    local rating,summary,wallet=78,138,257
+    for _,col in ipairs(A.Overview) do
+        if A.WalletKeys[col.id] then
+            currency(parent,column,col,wallet)
+            wallet=wallet+32
+        elseif col.group=="Rating" then
+            column(col.id,col.title,col.title,16,rating)
+            rating=rating+27
+        else
+            column(col.id,col.label,col.title,232,summary)
+            summary=summary+27
         end
     end
-    push(parent,"all","Show all columns",283,365,157,function() A.db.prefs.columns={} end)
-    label(parent,"Weekly choices apply to Current and Previous columns.",16,460,"GameFontHighlightSmall")
-    label(parent,"A Previous column appears only for recorded carryovers.",16,480,"GameFontHighlightSmall")
+    label(parent,"Needed shows the amount left to earn after credits and your balance.",16,364,"GameFontHighlightSmall")
+end
+local function makeActivities(parent)
+    local column=shownColumns(parent,"activities",12)
+    column("a_ilvl","PvP iLvl","Show PvP item level on both activity views.",16,50)
+    label(parent,"Daily Wins",16,94,"GameFontNormal")
+    label(parent,"Weekly Activities",232,94,"GameFontNormal")
+    for n,col in ipairs(A.Dailies) do
+        column(col.id,col.def.name,col.title,16,117+(n-1)*27)
+    end
+    for n,col in ipairs(A.WeekliesView) do
+        column(col.id,col.label,col.title,232,117+(n-1)*27)
+    end
+    local note=label(parent,"Weekly choices apply to both Current and Previous. Previous columns appear only for recorded carryovers.",232,269,"GameFontHighlightSmall")
+    note:SetWidth(202)
+    note:SetJustifyH("LEFT")
 end
 local function makeGear(parent)
     label(parent,"Gear view",16,15,"GameFontNormalLarge")
@@ -181,11 +204,20 @@ local function makeGear(parent)
         A.db.prefs.gearView="best"
     end,function() return A.db.prefs.gearView=="best" end)
     local help=label(parent,
-        "Equipped shows what each character is wearing. Best owned shows the item chosen for each target and whether it is equipped.\n\n"..
-        "Enchant and Socket describe the item shown. Slot colours always reflect equipped gear. Totals follow your plan.",
+        "Enchant and Socket describe the displayed item. Slot colours always reflect equipped gear. Totals follow your plan.",
         16,86,"GameFontHighlight")
     help:SetWidth(420)
     help:SetJustifyH("LEFT")
+
+    local column=shownColumns(parent,"gear",152)
+    for n,col in ipairs(A.GearColumns) do
+        local x=n%2==1 and 16 or 232
+        local b=column(col.id,col.label,col.title,x,193+math.floor((n-1)/2)*29)
+        if col.id=="g_wearing" then
+            refreshers[#refreshers+1]=function() b:SetEnabled(A.db.prefs.gearView=="best") end
+        end
+    end
+    label(parent,"Equipped status is available in the Best owned view.",16,324,"GameFontHighlightSmall")
 end
 function A.RegisterOptions()
     panel=CreateFrame("Frame",nil,UIParent)
@@ -198,25 +230,19 @@ function A.RegisterOptions()
     local sidebar=CreateFrame("Frame",nil,panel,"InsetFrameTemplate")
     sidebar:SetPoint("TOPLEFT",4,-51)
     sidebar:SetPoint("BOTTOMRIGHT",panel,"BOTTOMLEFT",157,8)
-    local general=CreateFrame("Frame",nil,panel)
-    local columns=CreateFrame("Frame",nil,panel)
-    local gear=CreateFrame("Frame",nil,panel)
-    for _,area in ipairs({general,columns,gear}) do
+    local function addPage(name,index,build)
+        local area=CreateFrame("Frame",nil,panel)
         area:SetPoint("TOPLEFT",161,-51)
         area:SetPoint("BOTTOMRIGHT",-4,8)
+        navigation(name,index)
+        refreshers[#refreshers+1]=function() area:SetShown(page==name) end
+        build(area)
     end
-    navigation("General",1)
-    navigation("Shown Columns",2)
-    navigation("Gear",3)
-    refreshers[#refreshers+1]=function()
-        general:SetShown(page=="General")
-        columns:SetShown(page=="Shown Columns")
-        gear:SetShown(page=="Gear")
-        demo:SetShown(not not A.db.demo)
-    end
-    makeGeneral(general)
-    makeColumns(columns)
-    makeGear(gear)
+    addPage("General",1,makeGeneral)
+    addPage("Overview",2,makeOverview)
+    addPage("Activities",3,makeActivities)
+    addPage("Gear",4,makeGear)
+    refreshers[#refreshers+1]=function() demo:SetShown(not not A.db.demo) end
     panel.OnRefresh=refresh
     panel:SetScript("OnShow",function()
         refresh()

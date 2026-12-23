@@ -134,7 +134,8 @@ Settings={
 }
 local function option(key)
     local b=assert(canvas.controls[key],key)
-    assert(b.enabled~=false)
+    assert(b.enabled~=false,key)
+    assert(b.parent==canvas or b.parent.shown,"Control is on another settings page: "..key)
     if b.kind=="CheckButton" then b:SetChecked(not b:GetChecked()) end
     b.scripts.OnClick(b)
 end
@@ -377,8 +378,14 @@ assert(not pcall(find,"Columns"))
 assert(find("|T987001:") and not pcall(find,"|T987002:"))
 click(find("Settings"))
 assert(not canvas.controls.EllesmereUI.enabled and canvas.shown and not ui.frame.shown)
-local general,columns=canvas.controls.General,canvas.controls["Shown Columns"]
-assert(general.x==columns.x and general.y+general.h<=columns.y,"Settings navigation should be vertical")
+local general,columns=canvas.controls.General,canvas.controls.Overview
+assert(not canvas.controls["Shown Columns"])
+local prior=general
+for _,name in ipairs({"Overview","Activities","Gear"}) do
+    local tab=canvas.controls[name]
+    assert(tab.x==prior.x and prior.y+prior.h<=tab.y,"Settings navigation should be vertical")
+    prior=tab
+end
 local blizzard,ellesmere,pvpat=canvas.controls.Blizzard,canvas.controls.EllesmereUI,canvas.controls.PvPAT
 assert(canvasLeft(blizzard)>=canvasLeft(general)+general.w,"Appearance controls must be right of navigation")
 assert(blizzard.x+blizzard.w<=ellesmere.x and ellesmere.x+ellesmere.w<=pvpat.x,
@@ -434,7 +441,7 @@ assert(example.sockets.gems==3 and example.sockets.gemUnknown==0)
 assert(example.rows[2].socket=="gem" and example.rows[11].socket=="gem" and example.rows[12].socket=="empty")
 assert(A.SocketTip(example):find("Ring 2   1 empty",1,true))
 assert(A.RatedDebug():find("2v2=false",1,true))
-local function gearRow(y)
+local function gearRow(y,expectedCount)
     local cells={}
     for _,b in ipairs(ui.pool) do
         if b.y==y+ui.inset then
@@ -443,7 +450,7 @@ local function gearRow(y)
             cells[#cells+1]=b
         end
     end
-    assert(#cells==(A.db.prefs.gearView=="best" and 8 or 7),"Missing Gear column")
+    assert(#cells==(expectedCount or (A.db.prefs.gearView=="best" and 8 or 7)),"Missing Gear column")
     return cells
 end
 local function plainText(b)
@@ -579,6 +586,85 @@ for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
     end
     assert(ui.theme==theme)
 end
+-- Settings are edited through real checkbox handlers. Summary columns and
+-- detailed activity columns must remain independent despite similar names.
+do
+    local g=canvas.controls
+    local hidden=demo.prefs.columns
+    local function assertPage(tab,keys)
+        option(tab)
+        local area=g[tab=="Overview" and "overviewAll" or tab=="Activities" and "activitiesAll" or "gearAll"].parent
+        assert(area.shown and not g.Blizzard.parent.shown)
+        for _,key in ipairs(keys) do
+            local box=assert(g[key],key)
+            assert(box.parent==area and box.kind=="CheckButton" and box.checked==not hidden[key],key)
+        end
+    end
+    ui.frame:SetSize(1236,630)
+    ui:Switch("Overview")
+    click(find("PvP iLvl"))
+    click(find("Settings"))
+    assertPage("Overview",{"o_ilvl","two","solo","three","rbg","blitz","daily","weekly","cq","bt","honor"})
+    option("o_ilvl") option("weekly") option("two") option("cq")
+    assert(not g.cq.checked and not g.cqBalance.enabled)
+    closeOptions() check()
+    assert(demo.prefs.sort=="name" and not pcall(find,"PvP iLvl") and not pcall(find,"Conq Needed"))
+    assert(not pcall(find,"Weekly Activities") and find("Daily Wins"))
+    demo.prefs.questTab="Dailies"
+    ui:Switch("Activities")
+    assert(find("PvP iLvl") and find("2v2"))
+    click(find("Settings"))
+    assertPage("Activities",{"a_ilvl","d_bg","d_two","w_rated","w_event"})
+    for _,list in ipairs({A.Dailies,A.WeekliesView}) do
+        for _,col in ipairs(list) do assert(g[col.id].parent==g.a_ilvl.parent) end
+    end
+    option("a_ilvl") option("d_two") option("w_rated")
+    assertPage("Gear",{"g_item","g_wearing","g_level","g_target","g_cost","g_enchant","g_socket"})
+    assert(not g.g_wearing.enabled)
+    option("gearBest") option("g_wearing") option("g_cost") option("g_enchant")
+    option("gearEquipped") option("gearBest")
+    assert(not g.g_wearing.checked and g.g_wearing.enabled)
+    closeOptions() check()
+    assert(not pcall(find,"PvP iLvl") and not pcall(find,"2v2") and find("3v3"))
+    click(find("Weekly Activities"))
+    assert(not pcall(find,"Enshrouded: Rated") and find("Enshrouded: Unrated") and find("Previous|r"))
+    local prefs=A.Database({version=2,prefs=A.Copy(demo.prefs)}).prefs
+    assert(prefs.columns.w_rated and prefs.columns.cq and prefs.columns.g_wearing and prefs.gearView=="best")
+
+    ui:Switch("Gear","demo-1") check()
+    local head,data=gearRow(131,5),gearRow(155,5)
+    for j,title in ipairs({"Slot","Best owned","iLvl / PvP","Target","Socket"}) do
+        assert(plainText(head[j])==title and head[j].x==data[j].x and head[j].w==data[j].w)
+    end
+    assert(plainText(data[4])=="Conquest" and plainText(data[5])=="Gemmed")
+    click(find("Settings"))
+    option("g_item") option("g_level") option("g_target") option("g_socket")
+    closeOptions() check()
+    local only=gearRow(155,1)[1]
+    assert(only.w==ui.w-23 and only.action and plainText(only)=="Head")
+    click(find("Settings"))
+    option("gearAll")
+    assert(hidden.cq and hidden.w_rated and hidden.o_ilvl and hidden.a_ilvl)
+    for _,col in ipairs(A.GearColumns) do assert(g[col.id].checked and not hidden[col.id]) end
+    option("gearEquipped")
+    closeOptions() check()
+    checkGearLevels(1236)
+
+    click(find("Settings"))
+    option("Overview") option("overviewAll")
+    assert(hidden.w_rated and hidden.d_two and not hidden.two and demo.prefs.needed.cq)
+    option("Activities") option("activitiesAll")
+    assert(g.d_two.checked and g.w_rated.checked and not hidden.a_ilvl)
+    option("Overview")
+    for _,col in ipairs(A.Overview) do option(col.id) end
+    option("o_ilvl")
+    closeOptions()
+    ui:Switch("Overview") check()
+    assert(ui.pageCount==1 and find("Character").w==ui.w-23)
+    click(find("Settings")) option("overviewAll") closeOptions() check()
+    assert(find("Conq Needed") and find("Weekly Activities") and find("PvP iLvl"))
+    assert(not db.prefs.columns.g_cost and not db.prefs.columns.w_rated)
+end
 -- A different best-owned instance must show its own level. An older
 -- snapshot without an item level must never inherit the active alt's level.
 local cinder=demo.chars["demo-1"]
@@ -590,11 +676,12 @@ local function gearView(view)
     click(find("Settings"))
     option("Gear")
     local g=canvas.controls
-    assert(g.Gear.y>=g["Shown Columns"].y+g["Shown Columns"].h)
+    assert(g.g_target.parent==g.gearBest.parent and g.g_cost.parent==g.gearBest.parent)
     assert(g.gearEquipped.parent.shown and not g.Blizzard.parent.shown and not g.cqBalance.parent.shown)
     assert(g.gearEquipped.x+g.gearEquipped.w<=g.gearBest.x)
     option(view=="best" and "gearBest" or "gearEquipped")
     assert(demo.prefs.gearView==view and db.prefs.gearView=="equipped")
+    assert(g.g_wearing.enabled==(view=="best"))
     assert((view=="best" and g.gearBest or g.gearEquipped).value:find("|cff",1,true))
     closeOptions() check()
 end
@@ -687,13 +774,14 @@ local sorted=A.Roster(demo)
 assert(sorted[1].c.pinned and sorted[3].c.ilvlPvp>=sorted[4].c.ilvlPvp)
 click(find("Character"))
 click(find("Settings"))
-option("Shown Columns")
+option("Overview")
 assert(canvas.controls.cqBalance.parent.shown and not canvas.controls.Blizzard.parent.shown)
-option("cqBalance") option("honorNeeded") option("btHidden")
+option("cqBalance") option("honorNeeded") option("bt")
+assert(not canvas.controls.bt.checked and not canvas.controls.btNeeded.enabled)
 closeOptions() check()
 assert(find("Honor Needed") and not pcall(find,"Conq Needed") and not pcall(find,"|T987001:"))
 click(find("Settings"))
-option("btNeeded") option("honorHidden") option("cqNeeded")
+option("bt") option("btNeeded") option("honor") option("cqNeeded")
 option("two")
 closeOptions() check()
 assert(find("BT Needed") and find("Conq Needed") and not pcall(find,"Honor Needed"))
@@ -852,4 +940,4 @@ assert(restored.shown and math.abs(restored.mapX-mapButton.mapX)<.001)
 restored.scripts.OnDragStart()
 restored:Hide()
 assert(not restored.scripts.OnUpdate)
-output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, both gear views, six targets, enchants, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")
+output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, both gear views, six targets, enchants, gear item levels, passive group tabs, activity breakpoints, previous columns, per-view column settings, favourites")

@@ -297,13 +297,17 @@ end
 
 function UI:Roster()
     local db,f=A.db,A.db.prefs
-    local list,total=A.Roster(db)
     local overviewMode=self.view~="Activities"
+    local showLevel=not f.columns[overviewMode and "o_ilvl" or "a_ilvl"]
+    if not showLevel and f.sort=="ilvl" then f.sort,f.desc="name",false end
+    local list,total=A.Roster(db)
     local daily=not overviewMode and f.questTab=="Dailies"
     local cols=overviewMode and overview or daily and dailies or weeklies
     local space=self.w-22
-    local fixed=space<850 and 168 or 195
     local visible=layoutColumns(cols,list,f)
+    local fixed=showLevel and (space<850 and 168 or 195) or 136
+    if #visible==0 then fixed=space end
+    local nameWidth=fixed-(showLevel and 68 or 0)
     local hasPrevious=visible[#visible] and visible[#visible].previous
     local pages=A.Pages(visible,space-fixed,{})
     self.pageCount=#pages
@@ -338,8 +342,8 @@ function UI:Roster()
             function() sort(id) end,title.."\nClick to sort. Favourites stay first.",nil,"GameFontHighlightSmall")
         if active then self:SortIndicator(b,f.desc) end
     end
-    heading(11,fixed-68,"name","Character","Character")
-    heading(11+fixed-68,68,"ilvl","PvP iLvl","PvP item level")
+    heading(11,nameWidth,"name","Character","Character")
+    if showLevel then heading(11+nameWidth,68,"ilvl","PvP iLvl","PvP item level") end
     for _,col in ipairs(page) do
         heading(col.x,col.width,col.id,col.heading,col.title,col.icon,(col.weekly and not col.previous) or col.rated)
     end
@@ -355,9 +359,11 @@ function UI:Roster()
         local top=y+27+(i-first)*h
         local function open(mouse,b) character(c,mouse,b) end
         local function tooltip() return A.CharTip(c) end
-        self:Cell(11,top,fixed-68,h,A.Icon(c.specIcon)..A.CharName(c),style,open,tooltip,"LEFT")
-        self:Cell(11+fixed-68,top,68,h,paint(current and C.aqua or C.text,c.ilvlPvp and math.floor(c.ilvlPvp) or "?"),
-            style,open,function() return A.LevelTip(c) end,nil,"GameFontHighlightSmall")
+        self:Cell(11,top,nameWidth,h,A.Icon(c.specIcon)..A.CharName(c),style,open,tooltip,"LEFT")
+        if showLevel then
+            self:Cell(11+nameWidth,top,68,h,paint(current and C.aqua or C.text,c.ilvlPvp and math.floor(c.ilvlPvp) or "?"),
+                style,open,function() return A.LevelTip(c) end,nil,"GameFontHighlightSmall")
+        end
         for _,col in ipairs(page) do
             local value,tip,click,fill=col.read(row)
             local rating=overviewMode and c.ratings and c.ratings[col.id]
