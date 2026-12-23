@@ -1,0 +1,624 @@
+-- Simulate frame scripts, event delivery, short timers and SavedVariables without
+-- pretending to reproduce a WoW renderer or the server's actual reward flags.
+local now,combat,season=90000,false,2
+local timers,frames,chat={},{},{}
+local output=print
+function print(s) chat[#chat+1]=s end
+function GetServerTime() return now end
+function InCombatLockdown() return combat end
+function GetBuildInfo() return "12.1.7","71586","",120107 end
+function GetAverageItemLevel() return 337,331.8,344 end
+C_CurrencyInfo={GetCurrencyInfo=function(id) if id==2123 then return {iconFileID=987001} end end}
+C_Item={GetItemIconByID=function(id) assert(id==276187) return 987002 end}
+function GetCurrentArenaSeason() return 40 end
+function UnitGUID() return "Player-1" end
+function UnitFullName() return "Livealt","Ravencrest" end
+function UnitClass() return "Mage","MAGE" end
+C_SpecializationInfo={GetSpecialization=function() return 3 end,GetSpecializationInfo=function() return 64,"Frost","",42 end}
+C_SeasonInfo={GetCurrentDisplaySeasonExpansion=function() return 11 end}
+C_PvP={GetUIDisplaySeason=function() return season end}
+C_DateAndTime={GetSecondsUntilDailyReset=function() return 20 end,GetSecondsUntilWeeklyReset=function() return 70 end}
+C_Timer={After=function(seconds,fn) timers[#timers+1]={seconds,fn} end}
+function GetPersonalRatedInfo(id) return id*101,0,0,3,2,0,0,0,false end
+local function flush()
+    for i=1,30 do
+        local work=timers
+        timers={}
+        local ran=false
+        for _,t in ipairs(work) do
+            if t[1]<10 then t[2]() ran=true else timers[#timers+1]=t end
+        end
+        if not ran then return end
+    end
+    error("Unbounded timer loop")
+end
+SlashCmdList,UISpecialFrames,RAID_CLASS_COLORS={},{},{MAGE={r=.3,g=.8,b=1}}
+local methods={}
+for k in string.gmatch([[
+    SetBackdrop SetBackdropColor SetBackdropBorderColor SetAllPoints
+    SetWordWrap SetNonSpaceWrap SetFontObject SetJustifyH RegisterForClicks SetAutoFocus SetNumeric
+    SetMaxLetters SetFocus HighlightText ClearFocus SetFrameLevel SetFrameStrata SetMovable SetResizable
+    SetResizeBounds SetClampedToScreen RegisterForDrag EnableMouseWheel SetNormalTexture SetHighlightTexture
+    SetButtonState SetHitRectInsets SetWidth SetHeight SetMaxLines SetChecked SetVertexColor SetTexCoord ClearAllPoints StartMoving StopMovingOrSizing StartSizing
+]],"%S+") do methods[k]=function() end end
+function methods:EnableMouse(v) self.mouse=v end
+function methods:SetColorTexture(...) self.color,self.atlas=table.concat({...},","),nil end
+function methods:SetVertexColor(...) self.tint=table.concat({...},",") end
+function methods:SetAtlas(a) self.atlas,self.color=a,nil end
+function methods:SetBlendMode(mode) self.blend=mode end
+function methods:SetAlpha(alpha) self.alpha=alpha end
+function methods:SetOwner(owner) self.owner=owner end
+function methods:GetOwner() return self.owner end
+function methods:SetTexture(t) self.texture=t end
+function methods:SetRotation(r) self.rotation=r end
+function methods:SetScript(key,fn) self.scripts[key]=fn end
+function methods:GetScript(key) return self.scripts[key] end
+function methods:RegisterEvent(e) self.events[e]=true end
+function methods:UnregisterEvent(e) self.events[e]=nil end
+function methods:SetSize(w,h)
+    assert(w>0 and h>0)
+    self.w,self.h=w,h
+    if self.scripts.OnSizeChanged then self.scripts.OnSizeChanged() end
+end
+function methods:GetWidth() return self.w end
+function methods:GetSize() return self.w,self.h end
+function methods:GetHeight() return self.h end
+function methods:GetCenter() return 600,400 end
+function methods:GetFrameLevel() return 2 end
+function methods:SetPoint(point,x,y,dx,dy)
+    if point=="TOPLEFT" then
+        self.leftOffset=type(x)=="number" and x or dx or 0
+    end
+    if type(x)=="number" then self.x,self.y=x,-y end
+end
+function methods:GetLeft() return self.x or 0 end
+function methods:GetTop() return 900-(self.y or 0) end
+function methods:GetBottom() return self:GetTop()-self.h end
+function methods:SetEnabled(v) self.enabled=v end
+function methods:HookScript(key,fn) self.scripts[key]=fn end
+function methods:SetShown(v) self.shown=v end
+function methods:Show() self.shown=true if self.scripts.OnShow then self.scripts.OnShow(self) end end
+function methods:IsShown() return self.shown end
+function methods:Hide() self.shown=false if self.scripts.OnHide then self.scripts.OnHide(self) end end
+function methods:SetText(s) self.value=tostring(s) end
+function methods:GetText() return self.value end
+function methods:AddLine(s) assert(type(s)=="string") end
+function CreateFrame(kind,name,parent,template)
+    local f=setmetatable({parent=parent,scripts={},events={},shown=true},{__index=methods})
+    f.kind,f.template=kind,template
+    if template=="BasicFrameTemplateWithInset" then
+        f.TitleText=CreateFrame()
+        f.CloseButton=CreateFrame()
+    elseif template=="ColumnDisplayButtonNoScriptsTemplate" then
+        f.Left,f.Middle,f.Right=CreateFrame(),CreateFrame(),CreateFrame()
+    end
+    frames[#frames+1]=f
+    return f
+end
+function methods:CreateFontString(name,layer)
+    local label=CreateFrame("FontString",name,self)
+    label.layer=layer
+    return label
+end
+function methods:CreateTexture(name,layer,template,sublevel)
+    local t=CreateFrame("Texture",name,self)
+    t.layer,t.sublevel=layer,sublevel or 0
+    self.textures=self.textures or {}
+    self.textures[#self.textures+1]=t
+    return t
+end
+UIParent=CreateFrame()
+UIParent:SetSize(1600,900)
+GameTooltip=CreateFrame()
+SettingsPanel=CreateFrame()
+local canvas
+Settings={
+    RegisterCanvasLayoutCategory=function(frame,name)
+        assert(name=="PvP Alt Tracker")
+        canvas=frame
+        return {GetID=function() return 105 end}
+    end,
+    RegisterAddOnCategory=function(c) assert(c:GetID()==105) end,
+    OpenToCategory=function(id) assert(id==105) SettingsPanel:Show() canvas:Show() end
+}
+local function option(key)
+    local b=assert(canvas.controls[key],key)
+    assert(b.enabled~=false)
+    b.scripts.OnClick(b)
+end
+local function canvasLeft(frame)
+    local x=0
+    while frame~=canvas do
+        x=x+(frame.leftOffset or 0)
+        frame=frame.parent
+    end
+    return x
+end
+local function closeOptions() canvas:Hide() SettingsPanel:Hide() end
+local skinCallback
+EllesmereUI={RegisterSkin=function(id,cb) assert(id=="PvPAltTracker") skinCallback=cb end}
+local A={}
+for line in io.lines("PvPAltTracker.toc") do
+    if line:match("%.lua$") then assert(loadfile((line:gsub("\\","/"))))("PvPAltTracker",A) end
+end
+local old=A.Database({prefs={filters={daily=true},showHidden=true,sort="age"}})
+assert(old.prefs.sort=="ilvl" and not old.prefs.filters and not old.prefs.showHidden)
+local scans,bank,pending=0,false,false
+function A.ScanItems(c,open)
+    scans,bank=scans+1,open
+    c.items,c.stock={},{}
+    c.scanPending=pending
+    return pending
+end
+local function event(e,...)
+    local delivered=false
+    for _,f in ipairs(frames) do
+        if f.events[e] then f.scripts.OnEvent(f,e,...) delivered=true end
+    end
+    assert(delivered,e)
+end
+event("ADDON_LOADED","PvPAltTracker")
+event("PLAYER_LOGIN")
+event("PLAYER_ENTERING_WORLD")
+event("PVP_RATED_STATS_UPDATE")
+for i=1,30 do event("BAG_UPDATE_DELAYED") event("QUEST_LOG_UPDATE") end
+flush()
+local db=PvPAltTrackerDB
+local c=db.chars["Player-1"]
+assert(c.spec==64 and c.season=="11:2" and scans==1)
+assert(c.ratings.two.value==101 and c.ratings.blitz.value==909)
+assert(c.ilvl==331.8 and c.ilvlPvp==344)
+event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
+assert(scans==1)
+event("BANKFRAME_OPENED") flush()
+assert(bank)
+event("BANKFRAME_CLOSED") flush()
+assert(not bank)
+combat=true
+event("BAG_UPDATE_DELAYED") flush()
+assert(scans==3)
+combat=false
+event("PLAYER_REGEN_ENABLED") flush()
+assert(scans==4)
+pending=true
+SlashCmdList.PVPALTTRACKER("refresh") flush()
+assert(scans==9 and c.scanPending)
+pending=false
+event("PLAYER_EQUIPMENT_CHANGED") flush()
+assert(not c.scanPending)
+local beforeGems=scans
+event("UNIT_INVENTORY_CHANGED","party1") flush()
+assert(scans==beforeGems)
+event("UNIT_INVENTORY_CHANGED","player") flush()
+assert(scans==beforeGems+1)
+event("SOCKET_INFO_SUCCESS") event("SOCKET_INFO_SUCCESS") flush()
+assert(scans==beforeGems+2)
+local originalLevel=GetAverageItemLevel
+function GetAverageItemLevel() return 337,332.4,344 end
+event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
+assert(c.ilvl==332.4 and scans==beforeGems+3)
+event("ITEM_UPGRADE_MASTER_UPDATE") flush()
+assert(scans==beforeGems+4)
+GetAverageItemLevel=originalLevel
+event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
+local ui=A.UI
+local function check()
+    flush()
+    for _,b in pairs(ui.controls) do
+        if b.shown then
+            assert(b.x>=0 and b.x+b.w<=ui.w and b.y+b.h<=ui.h+ui.inset)
+            for _,other in pairs(ui.controls) do
+                if b~=other and other.shown and other.y==b.y then
+                    assert(b.x+b.w<=other.x or other.x+other.w<=b.x,"Control overlap")
+                end
+            end
+        end
+    end
+    local groupFill
+    for i,b in ipairs(ui.pool) do
+        if i<=ui.used then
+            assert(b.shown and b.x>=0 and b.y>=0 and b.x+b.w<=ui.w+1 and b.y+b.h<=ui.h+ui.inset+1,b.label.value)
+            if b.groupTab then
+                assert(b.kind=="Frame" and b.mouse==false and not b.action and not b.tip)
+                assert(not b.highlight and not b.scripts.OnEnter and not b.scripts.OnLeave and not b.scripts.OnClick)
+                assert(b.y+b.h==68+ui.inset and b.label.value:sub(1,10)=="|cff"..A.Colors.gold)
+                for _,t in ipairs(b.textures) do assert(t.layer~="HIGHLIGHT") end
+                if ui.theme=="Blizzard" then
+                    assert(#b.textures==3)
+                    for j,suffix in ipairs({"Left","Middle","Right"}) do
+                        assert(b.textures[j].atlas=="Options_Tab_"..suffix)
+                    end
+                else
+                    assert(b.fill.color and (not groupFill or groupFill==b.fill.color))
+                    groupFill=b.fill.color
+                    if ui.theme=="EllesmereUI" then assert(b.skinFont) end
+                end
+            else
+                local text=b.label.value
+                b.scripts.OnEnter(b)
+                if not b.nativeHeader and not b.skinHover then
+                    local hover=assert(b.highlight)
+                    assert(hover.shown and hover.layer=="BORDER" and hover.sublevel<0)
+                    assert(b.label.shown and b.label.value==text and b.label.layer=="ARTWORK")
+                    if ui.theme=="Blizzard" then
+                        assert(hover.blend=="ADD" and hover.alpha<=.25)
+                    end
+                end
+                b.scripts.OnLeave(b)
+                assert(not b.highlight or not b.highlight.shown)
+            end
+        else assert(not b.shown) end
+    end
+end
+local function click(button,mouse)
+    assert(button and button.action)
+    button.scripts.OnClick(button,mouse or "LeftButton")
+end
+local function find(fragment,menu)
+    if not menu then
+        for _,b in pairs(ui.controls) do
+            if b.shown and (b.value or b.label.value):find(fragment,1,true) then return b end
+        end
+    end
+    for _,b in ipairs(menu and ui.menu.buttons or ui.pool) do
+        if b.shown and b.label.value:find(fragment,1,true) then return b end
+    end
+    error("Missing "..fragment)
+end
+local function checkActivityButtons()
+    local main=find("Overview")
+    local daily,weekly=find("Daily Wins"),find("Weekly Activities")
+    assert(daily.y==main.y and weekly.y==main.y,"Activity buttons should share the top row")
+    assert(daily.x+daily.w<=weekly.x,"Daily Wins should precede Weekly Activities")
+    local midpoint=(daily.x+weekly.x+weekly.w)/2
+    assert(math.abs(midpoint-ui.w/2)<=2,"Activity controls should be centred")
+end
+A.Command("") check()
+assert(ui.theme=="Blizzard" and ui.shell.template=="BasicFrameTemplateWithInset")
+assert(find("Character").template=="ColumnDisplayButtonNoScriptsTemplate")
+assert(find("344|r").fill.atlas=="auctionhouse-ui-row-select")
+local liveName=find("Livealt")
+liveName.scripts.OnEnter(liveName)
+assert(liveName.highlight.shown and GameTooltip.shown and GameTooltip:GetOwner()==liveName)
+liveName:Hide()
+assert(not liveName.highlight.shown and not GameTooltip.shown)
+ui:Draw()
+assert(liveName.shown and not liveName.highlight.shown)
+assert(find("344|r") and not pcall(find,"Conq Gear") and find("Conq Needed") and not pcall(find,"JS Needed"))
+assert(find("Rating") and find("Currency") and find("Activities") and find("Weekly Activities"))
+local activityBand=false
+for _,b in ipairs(ui.pool) do
+    if b.groupTab and b.label.value:find("Activities",1,true) then activityBand=true end
+end
+assert(activityBand and not pcall(find,"Quests"))
+assert(find("Rating").groupTab and find("Currency").groupTab)
+assert(find("Conq Needed").mouse and find("Conq Needed").action and find("Conq Needed").tip)
+assert(not pcall(find,"Columns"))
+assert(find("|T987001:") and not pcall(find,"|T987002:"))
+click(find("Settings"))
+assert(not canvas.controls.EllesmereUI.enabled and canvas.shown and not ui.frame.shown)
+local general,columns=canvas.controls.General,canvas.controls["Shown Columns"]
+assert(general.x==columns.x and general.y+general.h<=columns.y,"Settings navigation should be vertical")
+assert(canvasLeft(canvas.controls.Blizzard)>=canvasLeft(general)+general.w,"Appearance controls must be right of navigation")
+assert(canvasLeft(canvas.controls.cqBalance)>=canvasLeft(columns)+columns.w,"Column controls must be right of navigation")
+assert(canvas.controls.Blizzard.parent.shown and not canvas.controls.cqBalance.parent.shown)
+assert(not canvas.controls.settings,"Removed JS column must not remain configurable")
+local credit=false
+for _,frame in ipairs(frames) do
+    if frame.value and frame.value:find("by Karvel",1,true) then credit=true break end
+end
+assert(credit,"Missing settings author credit")
+option("Custom") closeOptions() check()
+assert(ui.theme=="Custom" and db.prefs.theme=="Custom")
+assert(not find("Character").nativeHeader and not find("344|r").skinFont)
+local looksChanged,accent=nil,.2
+local enabled=true
+local skinned={}
+local function mark(key) return function() skinned[key]=true end end
+skinCallback({IsEnabled=function() return enabled end,Shell=mark("shell"),Tab=mark("tab"),
+    Font=mark("font"),GetAccentColor=function() return accent,.8,.5 end,
+    GetPanelColor=function() return .03,.04,.05,1 end,OnLooksChanged=function(fn) looksChanged=fn end,
+    Button=mark("button"),SetTabSelection=mark("selection"),Panel=mark("panel"),EditBox=mark("input")})
+click(find("Settings")) option("EllesmereUI") closeOptions() check()
+assert(ui.theme=="EllesmereUI" and skinned.shell and skinned.tab and skinned.button and skinned.selection)
+assert(find("Character").skinnedHeader and find("344|r").skinFont and skinned.font)
+assert(ui.accent[1]==.2 and ui.euiColors.even[2]==.04)
+accent=.65
+looksChanged()
+assert(ui.accent[1]==.65)
+click(find("Settings"))
+option("Blizzard") closeOptions() check()
+assert(ui.theme=="Blizzard" and not ui.shells.EllesmereUI.shown)
+assert(find("Character").nativeHeader and not find("344|r").skinFont)
+click(find("Livealt")) check()
+assert(ui.view=="Gear" and find("|T987002:"))
+local levelTip=find("PvP iLvl 344").tip()
+assert(levelTip:find("Equipped: 331.80",1,true) and levelTip:find("PvP: 344.00",1,true))
+A.Command("debug")
+assert(#chat>10)
+A.Command("demo")
+assert(A.db~=db and #A.Roster(A.db)==24)
+local demo=A.db
+local example=A.GetPlan(demo.chars["demo-1"])
+assert(example.heraldry.buy==6 and example.conquest.cost==1050 and example.conquest.net==625)
+assert(example.owned==example.slots and example.finished==example.targets-1)
+assert(example.sockets.socketed==2 and example.sockets.empty==2 and example.sockets.buy==0)
+assert(example.sockets.gems==3 and example.sockets.gemUnknown==0)
+assert(example.rows[2].socket=="gem" and example.rows[11].socket=="gem" and example.rows[12].socket=="empty")
+assert(A.SocketTip(example):find("Ring 2   1 empty",1,true))
+assert(A.RatedDebug():find("2v2=false",1,true))
+local function gearRow(y)
+    local cells={}
+    for _,b in ipairs(ui.pool) do
+        if b.y==y+ui.inset then
+            local prior=cells[#cells]
+            assert(not prior or prior.x+prior.w<=b.x,"Gear column overlap")
+            cells[#cells+1]=b
+        end
+    end
+    assert(#cells==8,"Missing Gear column")
+    return cells
+end
+local function plainText(b)
+    return (b.label.value:gsub("|cff%x%x%x%x%x%x",""):gsub("|r",""))
+end
+local function checkActivityColor(cell,expected)
+    local color=assert(cell.fill.color)
+    local r,g,b=color:match("([^,]+),([^,]+),([^,]+)")
+    r,g,b=tonumber(r),tonumber(g),tonumber(b)
+    if expected=="green" then assert(g>r and g>b)
+    elseif expected=="red" then assert(r>2*g and r>2*b)
+    elseif expected=="yellow" then assert(r>=g and g>r*.7 and g>2*b)
+    else error("Unexpected activity colour") end
+    assert(cell.label.value=="|cffffffff"..plainText(cell).."|r","Activity cell must have white text")
+    if ui.theme=="Blizzard" then assert(cell.fill.tint=="1,1,1,1" and cell.highlight.alpha<=.1) end
+    return color
+end
+local function checkGearLevels(width)
+    local compact=width<922
+    local headers,head=gearRow(131),gearRow(155)
+    for _,j in ipairs({3,5}) do
+        assert(plainText(headers[j])==(compact and "iLvl" or "iLvl / PvP"))
+        assert(plainText(head[j])==(compact and "321" or "321 / 344"))
+        assert(head[j].tip():find("Item level: 321",1,true) and head[j].tip():find("PvP scaling: 344",1,true))
+    end
+    assert(find("PvP iLvl 344").tip():find("Equipped: 321.00",1,true))
+end
+for _,theme in ipairs({"Custom","EllesmereUI","Blizzard"}) do
+    demo.prefs.theme=theme
+    -- Check the narrow-control and logo transitions on both sides, including odd widths.
+    for _,width in ipairs({811,812,1090,1091,1092}) do
+        ui.frame:SetSize(width,530)
+        ui:Switch("Activities")
+        check()
+        checkActivityButtons()
+        if ui.logo and ui.logo.shown then
+            assert(ui.logo.x+ui.logo.w<=find("Overview").x)
+        end
+    end
+    for _,size in ipairs({{652,392},{972,530},{1236,600},{1750,1040}}) do
+        ui.frame:SetSize(unpack(size))
+        for _,view in ipairs({"Overview","Dailies","Weeklies"}) do
+            demo.prefs.questTab=view=="Weeklies" and "Weeklies" or "Dailies"
+            ui:Switch(view=="Overview" and view or "Activities")
+            if view=="Overview" then
+                local cell=find("Unranked")
+                assert(cell.w>=71 and cell.tip():find("Unranked",1,true))
+                assert(not pcall(find,"UR|r"))
+            else
+                checkActivityButtons()
+            end
+            if size[1]==1750 then
+                local groups={}
+                for _,b in ipairs(ui.pool) do
+                    if b.groupTab then groups[#groups+1]=b.label.value:sub(11,-3) end
+                end
+                local expected={Overview="Rating,Currency,Activities",Dailies="Unrated / Random,Rated",Weeklies="Current,Previous"}
+                assert(table.concat(groups,",")==expected[view])
+                if view~="Overview" then checkActivityColor(find("Done|r"),"green") end
+                if view=="Dailies" then
+                    checkActivityColor(find("Open|r"),"yellow")
+                elseif view=="Weeklies" then
+                    checkActivityColor(find("Ready|r"),"yellow")
+                    checkActivityColor(find("Offer|r"),"red")
+                    checkActivityColor(find("4/10|r"),"red")
+                    checkActivityColor(find("8/12|r"),"red")
+                    local sparks=demo.chars["demo-1"].weekly.sparks
+                    local cell=find("4/10|r")
+                    assert(cell.x==A.WeekliesView[1].x and cell.y==95+ui.inset)
+                    local color=cell.fill.color
+                    for _,state in ipairs({"unavailable","unknown"}) do
+                        sparks.status=state
+                        ui:Draw()
+                        assert(cell.fill.color~=color and (plainText(cell)=="-" or plainText(cell)=="?"))
+                    end
+                    sparks.status="progress"
+                    ui:Draw()
+                    checkActivityColor(cell,"red")
+                end
+            end
+            for page=1,ui.pageCount do
+                ui.page=page ui:Draw() check()
+                ui:Scroll(-20) check()
+                ui:Scroll(20)
+            end
+        end
+        for _,row in ipairs(A.Roster(demo)) do
+            ui:Switch("Gear",row.c.guid) check()
+            if row.c.guid=="demo-1" then checkGearLevels(size[1]) end
+            ui:Scroll(-10) check()
+        end
+    end
+    assert(ui.theme==theme)
+end
+-- A different best-owned instance must show its own level. An older
+-- snapshot without an item level must never inherit the active alt's level.
+local cinder=demo.chars["demo-1"]
+local stored=cinder.items[#cinder.items]
+assert(stored.loc=="bank" and stored.slot==15)
+cinder.choices[15]={mode="keep",pin=stored.uid}
+A.Invalidate(cinder)
+for _,w in ipairs({921,922,1236}) do
+    ui.frame:SetSize(w,630)
+    ui:Switch("Gear",cinder.guid) check()
+    checkGearLevels(w)
+    local cloak=gearRow(155+3*23)
+    assert(plainText(cloak[3]):find("318",1,true))
+    assert(plainText(cloak[5]):find("322",1,true) and cloak[5].tip():find("Bank",1,true))
+end
+local savedLevel=stored.ilvl
+stored.ilvl=nil
+ui:Draw()
+local missingLevel=gearRow(155+3*23)[5]
+assert(plainText(missingLevel)=="? / 344" and missingLevel.tip():find("Reopen",1,true))
+stored.ilvl=savedLevel
+cinder.choices[15]=nil
+A.Invalidate(cinder)
+ui.frame:SetSize(1750,1040)
+demo.prefs.theme="EllesmereUI"
+enabled=false
+ui:Draw()
+assert(ui.theme=="Blizzard")
+demo.prefs.theme="Blizzard"
+enabled=true
+ui:Switch("Overview")
+local weeklyHeader=find("Weekly Activities")
+local seenCarryover,seenMeter=false,false
+for _,b in ipairs(ui.pool) do
+    if b.x==weeklyHeader.x and type(b.tip)=="function" and b.tip():find("Previous  /",1,true) then
+        seenCarryover=true
+    end
+    if b.meter and b.meter.shown and b.meter.texture then seenMeter=true end
+end
+assert(seenCarryover and seenMeter)
+click(find("PvP iLvl"))
+assert(find("PvP iLvl").arrow.shown)
+click(find("PvP iLvl"))
+assert(not demo.prefs.desc and find("PvP iLvl").arrow.rotation==math.pi)
+click(find("PvP iLvl"))
+local sorted=A.Roster(demo)
+assert(sorted[1].c.pinned and sorted[3].c.ilvlPvp>=sorted[4].c.ilvlPvp)
+click(find("Character"))
+click(find("Settings"))
+option("Shown Columns")
+assert(canvas.controls.cqBalance.parent.shown and not canvas.controls.Blizzard.parent.shown)
+option("cqBalance") option("honorNeeded") option("btHidden")
+closeOptions() check()
+assert(find("Honor Needed") and not pcall(find,"Conq Needed") and not pcall(find,"|T987001:"))
+click(find("Settings"))
+option("btNeeded") option("honorHidden") option("cqNeeded")
+option("two")
+closeOptions() check()
+assert(find("BT Needed") and find("Conq Needed") and not pcall(find,"Honor Needed"))
+assert(demo.prefs.columns.two)
+click(find("Cinder"),"RightButton")
+assert(not pcall(find,"Unpin",true))
+click(find("Remove from favourites",true))
+assert(not demo.chars["demo-1"].pinned and A.Roster(demo)[1].c.name=="Icicle")
+click(find("Cinder"),"RightButton")
+assert(not pcall(find,"Pin to top",true))
+click(find("Add to favourites",true))
+assert(demo.chars["demo-1"].pinned and A.Roster(demo)[1].c.name=="Cinder")
+click(find("Cinder"),"RightButton")
+click(find("Hide from",true))
+assert(#A.Roster(demo)==23)
+click(find("Settings")) option("General") option("restore") closeOptions()
+assert(#A.Roster(demo)==24)
+click(find("Activities"))
+click(find("Weekly Activities"))
+assert(demo.prefs.questTab=="Weeklies")
+assert(find("Sparks") and #A.WeekliesView==5 and find("Enshrouded: Rated") and not pcall(find,"Bonus Event"))
+assert(find("Current|r") and find("Previous|r") and find("8/12").tip():find("Excluded from current week",1,true))
+local previousHeader
+for _,b in ipairs(ui.pool) do
+    if b.label.value:find("Enshrouded: Rated",1,true) and b.tip:find("Previous",1,true) then previousHeader=b end
+end
+click(previousHeader)
+assert(demo.prefs.sort=="p_rated")
+local totals=A.Roster(demo)[1].weekly
+for _,row in ipairs(A.Roster(demo)) do row.c.previousWeekly=nil end
+ui:Draw()
+assert(find("Current|r") and not pcall(find,"Previous|r") and demo.prefs.sort=="name")
+local refreshed=A.Roster(demo)[1].weekly
+assert(totals.done==refreshed.done and totals.total==refreshed.total)
+local carrier=demo.chars["demo-1"]
+carrier.previousWeekly={event={status="ready",id=93593,pending=true}}
+ui:Draw()
+assert(find("Previous|r") and find("Bonus Event").tip:find("Previous",1,true))
+demo.prefs.columns.w_event=true
+ui:Draw()
+assert(not pcall(find,"Previous|r") and not pcall(find,"Bonus Event"))
+demo.prefs.columns.w_event=nil
+carrier.hidden=true
+ui:Draw()
+assert(not pcall(find,"Previous|r"))
+carrier.hidden,carrier.previousWeekly=nil,nil
+local sample=carrier.weekly
+sample.event={status="offered",id=93593}
+ui:Draw()
+assert(find("Bonus Event"))
+sample.event=nil
+ui:Draw()
+assert(not pcall(find,"Bonus Event"))
+click(find("Daily Wins"))
+assert(demo.prefs.questTab=="Dailies")
+assert(find("Unrated / Random") and find("Rated") and #A.Dailies==9)
+assert(not pcall(find,"Age") and not pcall(find,"Hidden"))
+local first=A.Roster(demo)[1].c
+local auto=first.daily.bg
+for _,b in ipairs(ui.pool) do
+    if b.shown and b.y==95+ui.inset and b.x==A.Dailies[1].x then click(b) break end
+end
+click(find("Mark reward",true))
+assert(first.daily.bg.manual and not c.daily.bg.manual)
+local manualCell=find("Done*|r")
+checkActivityColor(manualCell,"green")
+click(manualCell)
+click(find("Mark available",true))
+assert(plainText(manualCell)=="Open*")
+checkActivityColor(manualCell,"yellow")
+click(manualCell)
+click(find("Use automatic tracking",true))
+assert(first.daily.bg==auto)
+checkActivityColor(manualCell,"green")
+click(find("Cinder")) check()
+local alt=demo.chars["demo-1"]
+click(find("Head")) click(find("Craft PvP",true))
+assert(alt.choices[1].mode=="craft")
+click(find("Head")) click(find("Override cost",true))
+ui.menu.input:SetText("12")
+click(ui.menu.save)
+assert(A.GetPlan(alt).rows[1].price==12)
+click(find("Head")) click(find("Require a new",true))
+assert(alt.choices[1].replace)
+click(find("Head")) click(find("reset slot",true))
+assert(not alt.choices[1])
+click(find("Character"))
+assert(alt.perSpec and A.Choices(alt)~=alt.choices)
+assert(not find("Gemmed").action and find("3/5 gems") and find("Armour 2/3 socketed"))
+assert(find("Empty").tip():find("1 empty",1,true))
+click(find("Gladiator's Crown"))
+assert(not pcall(find,"Type:",true) and not pcall(find,"Socket:",true))
+click(find("Pin this piece",true))
+assert(A.Choices(alt)[1].pin==A.GetPlan(alt).rows[1].equipped.uid)
+click(find("Gladiator's Crown"))
+click(find("Unpin and return to Auto",true))
+assert(not A.Choices(alt)[1] and A.GetPlan(alt).rows[1].socket=="gem")
+ui:Switch("Gear","demo-2")
+assert(not find("1/2 gemmed").action and find("1/2 gemmed").tip():find("1 empty",1,true))
+A.Command("debug")
+A.Command("demo")
+assert(A.db==db and next(c.choices)==nil and not db.prefs.columns.two and #A.Roster(db)==1)
+A.Manual(c,"bg","done")
+now=now+22
+for _,t in ipairs(timers) do if t[1]==21 then t[2]() break end end
+flush()
+assert(not c.daily.bg.manual and c.dailyReset>now)
+c.choices[1]={mode="craft"}
+season=3
+event("PLAYER_ENTERING_WORLD") flush()
+assert(c.stale and db.unsupported and c.season=="11:2")
+local fresh=A.Visit(db,c.guid,db.season)
+assert(fresh.archive.season=="11:2" and fresh.review and fresh.choices[1].mode=="craft")
+assert(not fresh.items and not fresh.ratings and not fresh.archive.archive)
+output("Integration OK: TOC, events, combat, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity colours, hover layering and cleanup, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")

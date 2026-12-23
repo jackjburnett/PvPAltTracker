@@ -1,0 +1,13 @@
+package-as: PvPAltTracker
+enable-nolib-creation: no
+ignore:
+  - Images
+  - tests
+  - README.md
+  - package.py
+  - VERSION
+  - index.js
+  - package.json
+  - package-lock.json
+  - node_modules
+  - __pycache__

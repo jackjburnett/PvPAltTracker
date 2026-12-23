@@ -1,0 +1,329 @@
+-- Synthetic costs deliberately independent of the seasonal data module.
+local A = {}
+assert(loadfile("src/Planner.lua"))("PvPAltTracker", A)
+A.Season = {
+    conquest = {[1]=875, [6]=700, [9]=500, [11]=525, [12]=525, [13]=525, [14]=525,
+        two=1800, one=900, caster=1250, shield=550, off=600, dualTwo=1800},
+    bloody = {[6]=700, [8]=700, two=1200},
+    craft = {[1]=5, [6]=4, [9]=3, two=10, one=5},
+    token = {two=2, one=1, caster=1, shield=1, dualTwo=1}, heraldry=175, dualTwoID=88,
+    setting=5000, perSetting=3, reagent=2500,
+    settingInventorySlots={[1]=true,[6]=true,[9]=true},
+    jewelrySlots={[2]=true,[11]=true,[12]=true},
+}
+local function character(...)
+    local c = {
+        items={}, currency={cq={amount=0}, bt={amount=0}, honor={amount=0}},
+        stock={heraldry=0, token=0, setting=0, reagent=0}, choices={},
+    }
+    for _, slot in ipairs(A.Slots) do c.choices[slot] = {mode="ignore"} end
+    for _, slot in ipairs({...}) do c.choices[slot] = nil end
+    return c
+end
+local function add(c, uid, equipLoc, kind, slot, socket)
+    local item = {uid=uid, loc=slot and "equip" or "bag", slot=slot, equipLoc=equipLoc,
+        kind=kind or "conquest", socket=socket}
+    c.items[#c.items+1] = item
+    return item
+end
+local checks = 0
+local function eq(value, expected, label)
+    checks = checks + 1
+    assert(value == expected, label.." expected "..tostring(expected)..", got "..tostring(value))
+end
+
+local c = character(11,12,16,17)
+local ring = add(c, "A", "INVTYPE_FINGER")
+eq(A.Plan(c).conquest.partial, true, "no inferred price without any weapons")
+c.choices.setup = "dual"
+local p = A.Plan(c)
+eq(p.owned, 1, "one instance")
+eq(p.finished, 1, "one satisfied target")
+eq(p.bags, 1, "in bags")
+eq(p.slots, 16, "dual denominator")
+eq(p.conquest.cost, 525 + 1800, "second ring and both hands")
+c.choices.setup = "auto"
+add(c, "B", "INVTYPE_2HWEAPON", "conquest", 16)
+p = A.Plan(c)
+eq(p.setup, "twohand", "equipped two-hander")
+eq(p.slots, 15, "single weapon denominator")
+eq(p.rows[17].skipped, true, "off-hand disabled")
+eq(p.targets, 3, "no incompatible OH target")
+eq(p.finished, 2, "weapon and one ring")
+eq(p.conquest.cost, 525, "only second ring left")
+eq(p.equipped, 1, "one equipped")
+add(c, "A", "INVTYPE_FINGER").loc = "bank"
+eq(A.Plan(c).owned, 2, "stale duplicate bank GUID")
+local other = add(c, "C", "INVTYPE_FINGER", "tier")
+ring.unique, other.unique = "family", "family"
+eq(A.Plan(c).owned, 2, "one unique-equipped group")
+ring.uniqueLimit, other.uniqueLimit = 2, 2
+eq(A.Plan(c).owned, 3, "limit two")
+ring.uniqueLimit, other.uniqueLimit = 1, 1
+local extra = add(c, "D", "INVTYPE_FINGER", "craft")
+extra.loc = "bank"
+c.choices[12] = {mode="keep", pin="A"}
+p = A.Plan(c)
+eq(p.rows[12].best.uid, "A", "pin overrides automatic first match")
+eq(p.rows[11].best.uid, "D", "alternative family")
+eq(p.bank, 1, "personal bank")
+eq(p.finished, 3, "full target set")
+c.choices[12].pin = "sold"
+p = A.Plan(c)
+eq(p.finished, 2, "missing pin unresolved")
+eq(p.partial, true, "pin issue surfaced")
+eq(p.conquest.cost, 0, "no purchase guessed for a missing pin")
+
+c = character(16)
+local weapon = add(c, "equipped", "INVTYPE_2HWEAPON", "conquest", 16)
+c.choices[16] = {mode="craft"}
+c.stock.heraldry, c.stock.token, c.currency.cq.amount = 4, 2, 425
+p = A.Plan(c)
+eq(p.owned, 1, "Conquest weapon remains owned")
+eq(p.equipped, 1, "equipped ownership")
+eq(p.finished, 0, "crafted replacement remains")
+eq(p.heraldry.need, 10, "total Heraldry")
+eq(p.heraldry.used, 4, "owned Heraldry used")
+eq(p.heraldry.buy, 6, "Heraldry shortage")
+eq(p.tokens.used, 0, "no token for a craft")
+eq(p.conquest.gross, 1750, "gross")
+eq(p.conquest.credit, 700, "stock credit")
+eq(p.conquest.cost, 1050, "cash cost")
+eq(p.conquest.net, 625, "remaining Conquest")
+c.choices[6] = {mode="craft"}
+p = A.Plan(c)
+eq(p.heraldry.buy, 10, "shared Heraldry deducted once")
+eq(p.conquest.net, 1325, "shared Conquest deducted once")
+local made = add(c, "new", "INVTYPE_2HWEAPON", "craft")
+p = A.Plan(c)
+eq(p.rows[16].best, made, "new craft found")
+eq(p.rows[16].owned, weapon, "separate equipment count")
+eq(c.choices[16].mode, "craft", "target preserved")
+eq(p.conquest.net, 0, "surplus clamped")
+c.choices[16] = {mode="conquest", replace={equipped=true}}
+p = A.Plan(c)
+eq(p.finished, 0, "old purchase explicitly excluded")
+eq(p.tokens.used, 2, "two-hand redemption")
+eq(p.rows[16].credit, 1800, "weapon-only credit")
+c.stock.token = 1
+p = A.Plan(c)
+eq(p.tokens.used, 0, "no partial redemption")
+eq(p.tokens.buy, 1, "one more token required")
+eq(p.conquest.cost, 1800, "insufficient tokens give no discount")
+add(c, "replacement", "INVTYPE_2HWEAPON", "conquest")
+eq(A.Plan(c).finished, 1, "new qualifying weapon recognized")
+
+c = character(16,17)
+c.choices[16], c.stock.token = {mode="conquest", cost=800}, 2
+eq(A.Plan(c).tokens.used, 0, "no automatic token credit for an unknown weapon")
+c.choices.setup = "shield"
+c.choices[16] = {mode="conquest", weapon="caster"}
+c.stock.token = 1
+p = A.Plan(c)
+eq(p.tokens.used, 1, "single token")
+eq(p.conquest.cost, 550, "largest eligible discount")
+eq(p.rows[16].credit, 1250, "caster main hand")
+eq(p.rows[17].credit, nil, "token cannot be reused")
+c.choices.setup = "offhand"
+c.stock.token = 2
+add(c, "shield", "INVTYPE_SHIELD")
+p = A.Plan(c)
+eq(p.owned, 0, "shield incompatible")
+eq(p.tokens.used, 1, "unlisted OH not eligible")
+eq(p.conquest.cost, 600, "holdable cost")
+add(c, "book", "INVTYPE_HOLDABLE")
+eq(A.Plan(c).finished, 1, "holdable filled")
+add(c, "1h", "INVTYPE_WEAPON")
+eq(A.Plan(c).finished, 1, "caster target respected")
+add(c, "wand", "INVTYPE_WEAPONMAINHAND")
+eq(A.Plan(c).finished, 2, "caster found")
+c.choices.setup = "dual"
+c.choices[16] = nil
+p = A.Plan(c)
+eq(p.finished, 2, "rotate generic 1h to OH")
+eq(p.rows[17].best.uid, "1h", "main-hand-only cannot be OH")
+c.choices.setup, c.class, c.spec = "titan", "WARRIOR", 71
+add(c, "2h", "INVTYPE_2HWEAPON")
+add(c, "2h two", "INVTYPE_2HWEAPON")
+p = A.Plan(c)
+eq(p.slots, 15, "Arms cannot dual-wield two-handers")
+c.choices.spec = 72
+p = A.Plan(c)
+eq(p.slots, 16, "Fury spec plan")
+eq(p.finished, 2, "legal dual two-handers")
+c.stock.token, c.choices[16] = 1, {mode="conquest", weapon="dualTwo"}
+p = A.Plan(c)
+eq(p.finished, 1, "eligible model selected explicitly")
+eq(p.tokens.used, 1, "Fury one-token model")
+eq(p.conquest.cost, 0, "eligible purchase covered")
+add(c, "battleaxe", "INVTYPE_2HWEAPON").id = 88
+eq(A.Plan(c).finished, 2, "specific model acquired")
+
+c = character(8)
+c.choices[8] = {mode="bloody"}
+c.currency.bt.amount = 250
+p = A.Plan(c)
+eq(p.bloody.net, 450, "Bloody Tokens deficit")
+eq(p.conquest.gross, 0, "no Conquest charged")
+local boots = add(c, "boots", "INVTYPE_FEET", "bloody", 8)
+p = A.Plan(c)
+eq(p.finished, 1, "deliberate Bloody target")
+eq(p.owned, 0, "no Conquest ownership")
+c.choices[8] = nil
+p = A.Plan(c)
+eq(p.finished, 0, "temporary in Auto")
+eq(p.conquest.partial, true, "missing price flags currency")
+eq(p.partial, true, "missing price flags total")
+eq(p.rows[8].issue, "Price unknown", "missing price named")
+c.choices[8] = {mode="auto", cost=600}
+p = A.Plan(c)
+eq(p.conquest.cost, 600, "manual price")
+eq(p.partial, false, "manual override clears uncertainty")
+c.corrections = {boots={kind="tier"}}
+p = A.Plan(c)
+eq(p.owned, 0, "ignore saved type edits from older versions")
+eq(p.conquest.cost, 600, "automatic type preserves target price")
+eq(boots.kind, "bloody", "snapshot not mutated")
+
+c = character(1,9,6)
+add(c, "helm", "INVTYPE_HEAD", "tier", 1, "gem")
+add(c, "wrist", "INVTYPE_WRIST", "craft", 9, "empty")
+local belt = add(c, "belt", "INVTYPE_WAIST", "conquest", 6, "none")
+c.stock.setting = 1
+p = A.Plan(c)
+eq(p.sockets.socketed, 2, "gem and empty count")
+eq(p.sockets.empty, 1, "empty needs a gem")
+eq(p.sockets.missing, 1, "belt eligible")
+eq(p.sockets.owned, 1, "usable settings")
+eq(p.sockets.buy, 0, "stock covers")
+c.stock.setting = 0
+c.choices[6] = {mode="conquest", replace={belt=true}}
+p = A.Plan(c)
+eq(p.sockets.deferred, 1, "replacement deferred")
+eq(p.rows[6].socket, "none", "current instance still shown")
+eq(p.sockets.buy, 0, "no setting wasted")
+c.choices[6] = nil
+belt.socket = nil
+p = A.Plan(c)
+eq(p.sockets.unknown, 1, "unknown socket")
+eq(p.sockets.buy, 0, "unknown never charged")
+eq(p.sockets.partial, true, "unknown flagged")
+belt.socket = "ineligible"
+eq(A.Plan(c).sockets.ineligible, 1, "ineligible item")
+c.corrections, c.stock.reagent, c.currency.honor.amount = {belt={socket="none"}}, 2, 4250
+eq(A.Plan(c).sockets.buy, 0, "legacy socket edits cannot override detected state")
+belt.socket = "none"
+p = A.Plan(c)
+eq(p.sockets.buy, 1, "automatic socket eligibility")
+eq(p.honor.gross, 5000, "Honor for settings")
+eq(p.honor.net, 750, "Honor after balance")
+eq(p.reagent.need, 3, "materials needed")
+eq(p.reagent.buy, 1, "material credit")
+eq(p.sockets.optionalHonor, 2500, "optional expense kept separate")
+c.scanPending = true
+eq(A.Plan(c).sockets.buy, 0, "pending data")
+c.scanPending = nil
+local backup = add(c, "backup", "INVTYPE_WAIST", "conquest")
+c.choices[6] = {mode="keep", pin=backup.uid}
+p = A.Plan(c)
+eq(p.sockets.deferred, 1, "pinned bag item replaces current belt")
+eq(p.sockets.buy, 0, "wait for pinned item")
+c.choices[6] = {mode="keep"}
+eq(A.Plan(c).sockets.buy, 1, "Keep current instance")
+c.choices[6] = {mode="ignore"}
+eq(A.Plan(c).sockets.buy, 0, "no purchases for ignored slots")
+c = character(1)
+eq(A.Plan(c).rows[1].socket, "absent", "empty equipment slot")
+c.items = nil
+eq(A.Plan(c).rows[1].socket, "unknown", "never scanned")
+eq(A.Plan(c).conquest.gross, 0, "no purchases before first inventory scan")
+
+-- Read equipped sockets independently of best-owned matches and purchases.
+c = character(1,2,6,9,11,12)
+add(c,"helm","INVTYPE_HEAD","conquest",1,"none")
+add(c,"bracer","INVTYPE_WRIST","honor",9,"gem")
+add(c,"belt","INVTYPE_WAIST","conquest",6,"empty")
+local neck=add(c,"neck","INVTYPE_NECK","honor",2,"empty")
+neck.socketCount,neck.gemCount=2,1
+local ring1=add(c,"ring1","INVTYPE_FINGER","other",11,"gem")
+local ring2=add(c,"ring2","INVTYPE_FINGER","craft",12,"empty")
+ring2.socketCount,ring2.gemCount=2,0
+add(c,"extra","INVTYPE_CHEST","other",5,"empty")
+add(c,"bag","INVTYPE_FINGER","conquest",nil,"empty")
+c.choices[11]={mode="keep",pin="bag"}
+p=A.Plan(c)
+eq(p.rows[11].best.uid,"bag","pinned spare")
+eq(p.rows[11].socket,"gem","ring 1 follows equipped item")
+eq(p.rows[12].empty,2,"ring 2 empty sockets")
+eq(p.rows[2].empty,1,"partly gemmed neck")
+eq(p.rows[5].socket,"empty","socket outside standard slots")
+eq(p.sockets.gems,3,"filled sockets")
+eq(p.sockets.empty,5,"all equipped empty sockets, no bag duplicates")
+eq(p.sockets.socketed,2,"only setting locations in socketed count")
+eq(p.sockets.missing,1,"only the helm needs a setting")
+eq(p.honor.gross,5000,"jewellery has no Honor cost")
+eq(p.reagent.need,3,"jewellery has no reagent cost")
+ring1.socket=nil
+ring2.socket,ring2.socketCount=nil,0
+p=A.Plan(c)
+eq(p.rows[11].socket,"unknown","legacy unscanned jewellery")
+eq(p.rows[12].socket,"noSocket","confirmed no socket")
+eq(p.sockets.gemUnknown,1,"unknown excluded from known totals")
+eq(p.sockets.unknown,0,"unknown jewellery does not affect setting count")
+eq(p.honor.partial,false,"unknown jewellery does not affect Honor precision")
+eq(p.sockets.buy,1,"same setting purchase after ring changes")
+neck.socket,neck.gemCount="gem",2
+eq(A.Plan(c).sockets.empty,2,"new gem detected without changing instance")
+
+c = character(2,3,5)
+local first = add(c, "neck", "INVTYPE_NECK")
+local second = add(c, "shoulder", "INVTYPE_SHOULDER")
+local third = add(c, "robe", "INVTYPE_ROBE")
+for _, item in ipairs({first,second,third}) do item.unique, item.uniqueLimit = "limit", 2 end
+eq(A.Plan(c).finished, 2, "shared limit across armor slots")
+add(c, "alternate", "INVTYPE_CHEST")
+eq(A.Plan(c).finished, 3, "alternative releases restricted slot")
+
+-- Compare the allocator to exhaustive search on small mixed inventories.
+-- Unique groups can span armor, rings and trinkets. This catches a greedy
+-- solution that fills the first target but leaves a later one impossible.
+local slots = {11,12,13,14,15}
+local kinds = {"conquest","tier","craft","bloody"}
+local modes = {"conquest","auto","bloody","craft"}
+local locations = {"INVTYPE_FINGER","INVTYPE_TRINKET","INVTYPE_CLOAK"}
+local function exhaustive(snapshot, ownership)
+    local used, count = {}, {}
+    local function visit(i)
+        if not slots[i] then return 0 end
+        local mode = ownership and "auto" or snapshot.choices[slots[i]].mode
+        local maximum = visit(i+1)
+        for _, item in ipairs(snapshot.items) do
+            local eligible = mode == item.kind or (mode == "auto" and item.kind ~= "bloody")
+            local group = item.unique
+            if eligible and item.equipLoc == locations[math.ceil(i/2)] and not used[item]
+                and (not group or (count[group] or 0) < item.uniqueLimit) then
+                used[item] = true
+                if group then count[group] = (count[group] or 0) + 1 end
+                maximum = math.max(maximum, 1 + visit(i+1))
+                if group then count[group] = count[group] - 1 end
+                used[item] = nil
+            end
+        end
+        return maximum
+    end
+    return visit(1)
+end
+math.randomseed(4929)
+for trial=1,128 do
+    c = character()
+    for _, slot in ipairs(slots) do c.choices[slot].mode = modes[math.random(#modes)] end
+    for i=1,8 do
+        local item = add(c, i, locations[math.random(#locations)], kinds[math.random(#kinds)])
+        local group = math.random(4)
+        if group ~= 4 then item.unique, item.uniqueLimit = group, group == 1 and 2 or 1 end
+    end
+    p = A.Plan(c)
+    eq(p.owned, exhaustive(c, true), "random ownership "..trial)
+    eq(p.finished, exhaustive(c, false), "random targets "..trial)
+end
+print("Planner OK ("..checks.." assertions)")

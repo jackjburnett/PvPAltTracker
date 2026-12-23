@@ -1,0 +1,21 @@
+## Interface: 120107
+## Title: PvP Alt Tracker
+## Notes: PvP ratings, daily rewards, weekly quests and gear plans for your roster.
+## Author: Karvel
+## Version: @project-version@
+## OptionalDeps: EllesmereUI
+## SavedVariables: PvPAltTrackerDB
+## Category: PvP
+
+src\Season.lua
+src\Quests.lua
+src\Activity.lua
+src\Items.lua
+src\Planner.lua
+src\Roster.lua
+src\Demo.lua
+src\Window.lua
+src\Columns.lua
+src\Gear.lua
+src\Options.lua
+src\Core.lua
