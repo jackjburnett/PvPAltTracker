@@ -7,6 +7,16 @@ assert(S.stock.heraldry == 275385 and S.stock.setting == 276187 and S.stock.toke
 assert(S.stock.reagent == 253307 and S.setting == 5000 and S.perSetting == 3 and S.reagent == 2500)
 assert(S.conquest.caster == 1225 and S.craft.caster == 7 and S.token.two == 2)
 assert(not S.bloody[11] and not S.bloody[14] and S.bloody[6] == 700)
+-- A full Season 2 Honor set with a two-hander, Medallion and Insignia.
+local honorSet={items={},stock={token=2,heraldry=9,setting=0},currency={honor={amount=5000}},choices={setup="twohand"}}
+for _,slot in ipairs(A.Slots) do honorSet.choices[slot]={mode="honor"} end
+local full=A.Plan(honorSet)
+assert(full.honor.gross==11025 and full.honor.net==6025 and full.conquest.gross==0)
+assert(full.rows[13].price==525 and full.rows[14].price==700 and full.rows[16].price==1750)
+assert(full.tokens.used==0 and full.heraldry.used==0 and full.sockets.honor==0)
+honorSet.choices.setup="offhand"
+full=A.Plan(honorSet)
+assert(full.rows[16].price==1225 and full.rows[17].price==525 and full.honor.gross==11025)
 local counts = {}
 for _, kind in pairs(S.catalog) do counts[kind] = (counts[kind] or 0) + 1 end
 assert(counts.conquest == 289 and counts.honor == 106 and counts.competitor == 63 and counts.bloody == 64)

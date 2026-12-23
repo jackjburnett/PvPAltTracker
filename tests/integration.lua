@@ -155,7 +155,9 @@ for line in io.lines("PvPAltTracker.toc") do
 end
 local old=A.Database({prefs={filters={daily=true},showHidden=true,sort="age"}})
 assert(old.prefs.sort=="ilvl" and not old.prefs.filters and not old.prefs.showHidden)
-assert(old.prefs.theme=="PvPAT")
+assert(old.prefs.theme=="PvPAT" and old.prefs.gearView=="equipped")
+assert(A.Database({prefs={gearView="best"}}).prefs.gearView=="best")
+assert(A.Database({prefs={gearView="both"}}).prefs.gearView=="equipped")
 assert(A.Database({version=2,prefs={theme="Custom"}}).prefs.theme=="PvPAT")
 for _,theme in ipairs({"PvPAT","Blizzard","EllesmereUI"}) do
     assert(A.Database({version=2,prefs={theme=theme}}).prefs.theme==theme)
@@ -441,7 +443,7 @@ local function gearRow(y)
             cells[#cells+1]=b
         end
     end
-    assert(#cells==8,"Missing Gear column")
+    assert(#cells==(A.db.prefs.gearView=="best" and 8 or 7),"Missing Gear column")
     return cells
 end
 local function plainText(b)
@@ -462,7 +464,21 @@ end
 local function checkGearLevels(width)
     local compact=width<922
     local headers,head=gearRow(131),gearRow(155)
+    local best=demo.prefs.gearView=="best"
+    local level=best and 4 or 3
+    local labels={}
+    for i,b in ipairs(headers) do labels[i]=plainText(b) end
+    local itemHeaders=best and "Best owned,Equipped" or "Equipped"
+    local levelHeader=compact and "iLvl" or "iLvl / PvP"
+    assert(table.concat(labels,",")=="Slot,"..itemHeaders..","..levelHeader..",Target,Cost,Enchant,Socket")
     assert(headers[1].tip:find("Equipped gear",1,true))
+    assert(plainText(head[level+1])=="Conquest" and plainText(head[level+2])=="Ready")
+    assert(plainText(head[level+3])=="Enchanted" and plainText(head[level+4])=="Gemmed")
+    assert(head[level+3].tip():find("Permanent enchant applied",1,true))
+    if best then assert(plainText(head[3])=="Yes" and head[3].tip():find("Equipped in Head",1,true)) end
+    local neck=gearRow(155+23)
+    assert(plainText(neck[level+3])=="-" and not neck[level+3].tip)
+    assert(plainText(gearRow(155+4*23)[level+3])=="Missing")
     local green=checkStatusColor(head[1],"green")
     assert(head[1].tip():find("Complete for this target",1,true))
     assert(head[2].fill.color~=green and head[1].action,"Only the slot gets a status fill")
@@ -472,11 +488,8 @@ local function checkGearLevels(width)
     local wrists=gearRow(155+5*23)[1]
     checkStatusColor(wrists,"yellow")
     assert(wrists.tip():find("1 gem",1,true))
-    for _,j in ipairs({3,5}) do
-        assert(plainText(headers[j])==(compact and "iLvl" or "iLvl / PvP"))
-        assert(plainText(head[j])==(compact and "321" or "321 / 344"))
-        assert(head[j].tip():find("Item level: 321",1,true) and head[j].tip():find("PvP scaling: 344",1,true))
-    end
+    assert(plainText(head[level])==(compact and "321" or "321 / 344"))
+    assert(head[level].tip():find("Item level: 321",1,true) and head[level].tip():find("PvP scaling: 344",1,true))
     assert(find("PvP iLvl 344").tip():find("Equipped: 321.00",1,true))
     -- Only seven rows fit at minimum height with Blizzard's title bar.
     local function slotCell(index) return gearRow(155+(index-1-ui.offset)*23)[1] end
@@ -488,6 +501,8 @@ local function checkGearLevels(width)
     checkStatusColor(slotCell(11),"green")
     checkStatusColor(slotCell(12),"yellow")
     checkStatusColor(slotCell(15),"red")
+    local main=gearRow(155+(14-ui.offset)*23)
+    assert(plainText(main[level+1])=="Crafted" and plainText(main[level+3])=="Enchanted")
     checkStatusColor(slotCell(16),"green")
     ui:Scroll(10)
 end
@@ -552,7 +567,13 @@ for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
         end
         for _,row in ipairs(A.Roster(demo)) do
             ui:Switch("Gear",row.c.guid) check()
-            if row.c.guid=="demo-1" then checkGearLevels(size[1]) end
+            if row.c.guid=="demo-1" then
+                checkGearLevels(size[1])
+                demo.prefs.gearView="best"
+                ui:Draw() check() checkGearLevels(size[1])
+                demo.prefs.gearView="equipped"
+                ui:Draw() check()
+            end
             ui:Scroll(-10) check()
         end
     end
@@ -565,23 +586,80 @@ local stored=cinder.items[#cinder.items]
 assert(stored.loc=="bank" and stored.slot==15)
 cinder.choices[15]={mode="keep",pin=stored.uid}
 A.Invalidate(cinder)
+local function gearView(view)
+    click(find("Settings"))
+    option("Gear")
+    local g=canvas.controls
+    assert(g.Gear.y>=g["Shown Columns"].y+g["Shown Columns"].h)
+    assert(g.gearEquipped.parent.shown and not g.Blizzard.parent.shown and not g.cqBalance.parent.shown)
+    assert(g.gearEquipped.x+g.gearEquipped.w<=g.gearBest.x)
+    option(view=="best" and "gearBest" or "gearEquipped")
+    assert(demo.prefs.gearView==view and db.prefs.gearView=="equipped")
+    assert((view=="best" and g.gearBest or g.gearEquipped).value:find("|cff",1,true))
+    closeOptions() check()
+end
 for _,w in ipairs({921,922,1236}) do
     ui.frame:SetSize(w,630)
     ui:Switch("Gear",cinder.guid) check()
+    gearView("equipped")
     checkGearLevels(w)
     local cloak=gearRow(155+3*23)
     checkStatusColor(cloak[1],"red")
     assert(cloak[1].tip():find("in the bank",1,true))
-    assert(plainText(cloak[3]):find("318",1,true))
-    assert(plainText(cloak[5]):find("322",1,true) and cloak[5].tip():find("Bank",1,true))
+    assert(plainText(cloak[3]):find("318",1,true) and plainText(cloak[2]):find("Gladiator",1,true))
+    local plan=A.GetPlan(cinder)
+    gearView("best")
+    assert(A.GetPlan(cinder)==plan,"Display preference must not change the plan")
+    checkGearLevels(w)
+    cloak=gearRow(155+3*23)
+    checkStatusColor(cloak[1],"red")
+    assert(plainText(cloak[2]):find("Infused",1,true) and plainText(cloak[3])=="No")
+    assert(plainText(cloak[4]):find("322",1,true) and cloak[4].tip():find("Bank",1,true))
+    assert(plainText(cloak[5])=="Keep")
 end
 local savedLevel=stored.ilvl
 stored.ilvl=nil
 ui:Draw()
-local missingLevel=gearRow(155+3*23)[5]
+local missingLevel=gearRow(155+3*23)[4]
 assert(plainText(missingLevel)=="? / 344" and missingLevel.tip():find("Reopen",1,true))
 stored.ilvl=savedLevel
 cinder.choices[15]=nil
+-- An inferred Crafted target can be priced in Heraldry. It must not inherit
+-- a Conquest override, or apply the Heraldry count as CQ later.
+local wornCloak=A.GetPlan(cinder).rows[15].equipped
+wornCloak.kind="craft"
+cinder.choices[15]={cost=525}
+A.Invalidate(cinder) ui:Draw()
+local craftedRow=gearRow(155+3*23)
+assert(plainText(craftedRow[5])=="Crafted")
+click(craftedRow[6])
+assert(ui.menu.input:GetText()=="")
+ui.menu.input:SetText("4") click(ui.menu.save)
+wornCloak.kind="conquest" stored.kind="honor"
+A.Invalidate(cinder) ui:Draw()
+assert(A.GetPlan(cinder).rows[15].cost=="craft" and A.GetPlan(cinder).rows[15].price==4)
+click(craftedRow[5])
+assert(ui.menu.shown)
+click(craftedRow[5],"RightButton")
+assert(not ui.menu.shown and cinder.choices[15]==nil)
+stored.kind="craft"
+-- The alternate ring has its own level, enchant and sockets. The slot and
+-- totals must still use the currently equipped copy in both views.
+local spare=cinder.items[#cinder.items-1]
+assert(spare.loc=="bag" and spare.slot==11)
+spare.enchantID,spare.socket,spare.socketCount,spare.gemCount=0,"empty",2,1
+cinder.choices[11]={mode="keep",pin=spare.uid}
+A.Invalidate(cinder)
+ui:Draw() check()
+local ring=gearRow(155+10*23)
+assert(plainText(ring[3])=="No" and plainText(ring[7])=="Missing" and plainText(ring[8])=="1/2 gemmed")
+assert(ring[8].tip():find("1 empty",1,true) and A.GetPlan(cinder).sockets.empty==2)
+checkStatusColor(ring[1],"red")
+gearView("equipped")
+ring=gearRow(155+10*23)
+assert(plainText(ring[6])=="Enchanted" and plainText(ring[7])=="Gemmed")
+checkStatusColor(ring[1],"red")
+cinder.choices[11]=nil
 A.Invalidate(cinder)
 ui.frame:SetSize(1750,1040)
 demo.prefs.theme="EllesmereUI"
@@ -692,22 +770,43 @@ assert(first.daily.bg==auto)
 checkStatusColor(manualCell,"green")
 click(find("Cinder")) check()
 local alt=demo.chars["demo-1"]
-click(find("Head")) click(find("Craft PvP",true))
-assert(alt.choices[1].mode=="craft")
+local function chooseHead(index)
+    click(gearRow(155)[4])
+    for n,label in ipairs({"Keep","Conquest","Crafted","Bloody Tokens","Honor","Conq Replacement"}) do
+        local b=ui.menu.buttons[n]
+        assert(b.shown and plainText(b):gsub('^%[.-%]%s*','')==label,plainText(b))
+    end
+    assert(not ui.menu.buttons[7] or not ui.menu.buttons[7].shown)
+    click(ui.menu.buttons[index])
+end
+chooseHead(3)
+assert(alt.choices[1].mode=="craft" and plainText(gearRow(155)[4])=="Crafted")
 checkStatusColor(find("Head|r"),"red")
-click(find("Head")) click(find("Override cost",true))
+click(gearRow(155)[5])
 ui.menu.input:SetText("12")
 click(ui.menu.save)
 assert(A.GetPlan(alt).rows[1].price==12)
-click(find("Head")) click(find("Require a new",true))
-assert(alt.choices[1].replace)
-click(find("Head")) click(find("reset slot",true))
-assert(not alt.choices[1])
+chooseHead(4)
+assert(plainText(gearRow(155)[4])=="Bloody Tokens" and plainText(gearRow(155)[5])=="875 BT")
+chooseHead(5)
+assert(plainText(gearRow(155)[4])=="Honor" and plainText(gearRow(155)[5])=="875 Honor")
+assert(A.WalletTip("Honor",A.GetPlan(alt),"honor"):find("Head   875 Honor",1,true))
+assert(A.SocketTip(A.GetPlan(alt)):find("0 Honor for settings only",1,true))
+chooseHead(6)
+assert(alt.choices[1].replace[A.GetPlan(alt).rows[1].equipped.uid])
+assert(plainText(gearRow(155)[4])=="Conq Replacement" and plainText(gearRow(155)[5])=="875 CQ")
+chooseHead(2)
+assert(not alt.choices[1].replace and plainText(gearRow(155)[5])=="Ready")
+chooseHead(1)
+assert(plainText(gearRow(155)[4])=="Keep")
+click(gearRow(155)[4],"RightButton")
+assert(not alt.choices[1] and plainText(gearRow(155)[4])=="Conquest")
 local slot=find("Head|r")
 local ready=checkStatusColor(slot,"green")
-click(slot) click(find("Ignore",true))
+alt.choices[1]={mode="ignore"} -- Preserve a legacy plan until the player changes it.
+A.Invalidate(alt) ui:Draw()
 assert(slot.fill.color~=ready and slot.tip():find("Ignored",1,true))
-click(slot) click(find("reset slot",true))
+click(slot,"RightButton")
 checkStatusColor(slot,"green")
 click(find("Character"))
 assert(alt.perSpec and A.Choices(alt)~=alt.choices)
@@ -718,7 +817,7 @@ assert(not pcall(find,"Type:",true) and not pcall(find,"Socket:",true))
 click(find("Pin this piece",true))
 assert(A.Choices(alt)[1].pin==A.GetPlan(alt).rows[1].equipped.uid)
 click(find("Gladiator's Crown"))
-click(find("Unpin and return to Auto",true))
+click(find("Unpin and reset target",true))
 assert(not A.Choices(alt)[1] and A.GetPlan(alt).rows[1].socket=="gem")
 ui:Switch("Gear","demo-2")
 checkStatusColor(gearRow(155+23)[1],"yellow")
@@ -753,4 +852,4 @@ assert(restored.shown and math.abs(restored.mapX-mapButton.mapX)<.001)
 restored.scripts.OnDragStart()
 restored:Hide()
 assert(not restored.scripts.OnUpdate)
-output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")
+output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, both gear views, six targets, enchants, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")
