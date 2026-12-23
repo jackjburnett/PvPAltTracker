@@ -21,6 +21,9 @@ local function item(c,slot,kind,loc,weapon,socket)
     local name = weapon and ({one="Blade",two="Greatsword",shield="Bulwark",caster="Gavel"})[weapon]
     local i = {uid=c.guid..":"..#c.items, name=prefix..(name or gear[slot]), loc=loc, slot=slot,
         kind=kind, socket=socket, weapon=weapon, equipLoc=weapon=="two" and "INVTYPE_2HWEAPON" or nil}
+    if A.Season.enchantSlots[slot] and weapon~="shield" then
+        i.enchantID=(slot==5 and kind=="conquest") and 0 or 1
+    end
     i.ilvl=c.ilvl+(slot%3-1)*3+(loc=="equip" and 0 or 4)
     i.pvpLevel=(kind=="honor" or kind=="bloody") and 331 or 344
     if socket=="gem" or socket=="empty" then

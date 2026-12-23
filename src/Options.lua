@@ -113,23 +113,25 @@ local function currency(parent,key,title,y)
     end
 end
 local function makeGeneral(general)
-    label(general,"Window appearance",16,15,"GameFontNormalLarge")
-    for i,theme in ipairs({"PvPAT","Blizzard","EllesmereUI"}) do
-        local b=push(general,theme,theme,16+143*(i-1),46,139,function()
+    local minimap=checkbox(general,"minimap","Show minimap icon",
+        "Left-click the icon to toggle the tracker. Right-click for settings. Drag to move it.",16,13,190)
+    minimap:SetScript("OnClick",function(self)
+        A.db.prefs.hideMinimap=not self:GetChecked() or nil
+        A.UpdateMinimap()
+    end)
+    refreshers[#refreshers+1]=function() minimap:SetChecked(not A.db.prefs.hideMinimap) end
+
+    label(general,"Window appearance",16,55,"GameFontNormalLarge")
+    for i,theme in ipairs({"Blizzard","EllesmereUI","PvPAT"}) do
+        local b=push(general,theme,theme,16+143*(i-1),86,139,function()
             A.db.prefs.theme=theme
         end,function() return A.ThemeName()==theme end)
         if theme=="EllesmereUI" then
             refreshers[#refreshers+1]=function() b:SetEnabled(not not A.HasSkin()) end
         end
     end
-    label(general,"EllesmereUI requires third-party skins to be enabled.",16,83,"GameFontHighlightSmall")
-    local minimap=checkbox(general,"minimap","Show minimap icon",
-        "Left-click the icon to toggle the tracker. Right-click for settings. Drag to move it.",16,110,190)
-    minimap:SetScript("OnClick",function(self)
-        A.db.prefs.hideMinimap=not self:GetChecked() or nil
-        A.UpdateMinimap()
-    end)
-    refreshers[#refreshers+1]=function() minimap:SetChecked(not A.db.prefs.hideMinimap) end
+    label(general,"EllesmereUI requires third-party skins to be enabled.",16,123,"GameFontHighlightSmall")
+
     label(general,"Hidden characters",16,162,"GameFontNormalLarge")
     local names=label(general,"",16,191,"GameFontHighlight")
     names:SetWidth(420)

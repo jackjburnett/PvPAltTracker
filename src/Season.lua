@@ -28,6 +28,8 @@ local season = {
     dualTwoID=270835,
     settingSlots={INVTYPE_HEAD=1, INVTYPE_WRIST=9, INVTYPE_WAIST=6},
     jewelrySlots={[2]=true,[11]=true,[12]=true},
+    -- Permanent enchants, including leg kits, spellthread and weapon runeforges.
+    enchantSlots={[1]=true,[3]=true,[5]=true,[7]=true,[8]=true,[11]=true,[12]=true,[16]=true,[17]=true},
     eligible={conquest=true, tier=true, craft=true, honor=true, bloody=true},
     -- ItemBonus type 43 gives the minimum PvP level. A shared item template
     -- (e.g. a crafted ring) needs this or the Heraldry-specific quality bonus.

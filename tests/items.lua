@@ -19,8 +19,8 @@ for _, class in ipairs({"WARRIOR","SHAMAN","PRIEST","DRUID"}) do
 end
 
 local equip, bags, data, links, server, requests = {}, {[0]={}, [1]={}, [5]={}, [6]={}, [13]={}}, {}, {}, 100, 0
-local function gear(uid, id, loc, bonus, gem, secondGem)
-    local link = "|Hitem:"..id.."::"..(gem or "")..":"..(secondGem or "").."::::"..uid..":90:72::14:"..
+local function gear(uid, id, loc, bonus, gem, secondGem, enchant)
+    local link = "|Hitem:"..id..":"..(enchant or "")..":"..(gem or "")..":"..(secondGem or "").."::::"..uid..":90:72::14:"..
         (bonus and "1:"..bonus or "0")..":1:9:13658|h[Localised]|h"
     local item = {id=id, uid="Item-"..uid, link=link, equipLoc=loc}
     data[id], links[link] = item, item
@@ -34,11 +34,11 @@ equip[9] = gear(9, 270468, "INVTYPE_WRIST")
 equip[9].added = 1
 equip[11] = gear(11, 240951, "INVTYPE_FINGER", 13658)
 equip[11].sockets = 1
-equip[12] = gear(12, 240951, "INVTYPE_FINGER", 13658)
+equip[12] = gear(12, 240951, "INVTYPE_FINGER", 13658, nil, nil, 7981)
 equip[12].sockets, equip[12].gem = 1, 1234
 equip[15] = gear(15, 270563, "INVTYPE_CLOAK")
 equip[15].sockets, equip[15].gems = 2, {[2]=5678}
-equip[16] = gear(16, 270822, "INVTYPE_WEAPON")
+equip[16] = gear(16, 270822, "INVTYPE_WEAPON", nil, nil, nil, 0)
 equip[17] = gear(17, 270848, "INVTYPE_HOLDABLE")
 bags[0][1] = gear(20, 271454, "INVTYPE_SHOULDER", 13658)
 bags[0][1].set = 2055
@@ -153,6 +153,16 @@ checkSockets(12, "gem", 1, 1) -- Same item ID, distinct equipped instance.
 checkSockets(15, "empty", 2, 1) -- Second socket occupied on an unusual slot.
 checkSockets(16, nil, 0, 0)
 checkSockets(22, "empty", 1, 0)
+-- Gear readiness follows the actual equipped instance, independently of purchases.
+local rows = A.Plan(c).rows
+assert(rows[1].slotStatus == "unfinished") -- A gem ID cannot substitute for an enchant.
+assert(rows[2].slotStatus == "unfinished") -- One of two sockets filled.
+assert(rows[3].done and rows[3].best.loc == "bag" and rows[3].slotStatus == "wrong")
+assert(rows[6].slotStatus == "wrong" and rows[9].slotStatus == "wrong")
+assert(A.Plan(c, {[6]={mode="bloody"}}).rows[6].slotStatus == "unfinished") -- Needs a setting.
+assert(rows[12].slotStatus == "complete")
+assert(rows[16].slotStatus == "unfinished") -- Explicit zero enchant ID.
+assert(rows[17].slotStatus == "complete") -- Held off-hand needs no enchant.
 assert(item(1).kind == "conquest" and item(6).kind == "bloody" and item(9).kind == "honor")
 assert(item(16).weapon == "caster" and item(17).weapon == "off" and item(28).weapon == "caster")
 assert(item(20).kind == "tier" and item(20).pvpLevel == 344 and item(21).kind == "other")
@@ -173,19 +183,26 @@ checkSockets(2, "gem", 2, 2)
 checkSockets(11, "gem", 1, 1)
 checkSockets(12, nil, 0, 0) -- No setting can be purchased for a ring.
 checkSockets(15, "empty", 3, 1)
+rows = A.Plan(c).rows
+assert(rows[2].slotStatus == "complete")
+assert(rows[11].slotStatus == "unfinished" and rows[12].slotStatus == "complete")
+assert(rows[15].slotStatus == "unfinished")
 equip[12].missingCount = true
 assert(not A.ScanItems(c, false))
 checkSockets(12, "unknown", nil, nil)
+assert(A.Plan(c).rows[12].slotStatus == "unknown")
 equip[12].missingCount = nil
 -- Preserve sparse link positions and merge with API data by socket index.
-equip[12] = gear(12, 240951, "INVTYPE_FINGER", 13658, nil, 1234)
+equip[12] = gear(12, 240951, "INVTYPE_FINGER", 13658, nil, 1234, 7981)
 equip[12].sockets = 2
 assert(not A.ScanItems(c, false))
 checkSockets(12, "empty", 2, 1)
+assert(A.Plan(c).rows[12].slotStatus == "unfinished")
 assert(item(12).kind == "craft")
 equip[12].gem = 1234
 assert(not A.ScanItems(c, false))
 checkSockets(12, "gem", 2, 2)
+assert(A.Plan(c).rows[12].slotStatus == "complete")
 server = 200
 canUseBank = false
 assert(not A.ScanItems(c, true) and c.bankAt == 100 and item(40).loc == "bank")
@@ -220,6 +237,18 @@ assert(A.ScanItems(c, false) and c.items == previous)
 combat = false
 assert(not A.ScanItems(c, false) and not c.scanPending and not c.scanError)
 assert(item(6).socket == "empty")
+-- Re-scan the same weapon after enchanting, then switch off-hand types.
+equip[16] = gear(16, 270822, "INVTYPE_WEAPON", nil, nil, nil, 8032)
+equip[17] = gear(17, 270849, "INVTYPE_SHIELD")
+assert(not A.ScanItems(c, false))
+rows = A.Plan(c).rows
+assert(rows[16].slotStatus == "complete" and rows[17].slotStatus == "complete")
+equip[17] = gear(17, 270821, "INVTYPE_WEAPON")
+assert(not A.ScanItems(c, false))
+assert(A.Plan(c).rows[17].slotStatus == "unfinished")
+equip[17] = gear(17, 270821, "INVTYPE_WEAPON", nil, nil, nil, 8032)
+assert(not A.ScanItems(c, false))
+assert(A.Plan(c).rows[17].slotStatus == "complete")
 function GetAverageItemLevel() return 342, 322.65, 340 end
 A.ScanLevel(c)
 assert(c.ilvl==322.65 and c.ilvlPvp==340 and c.ilvlAt==server)

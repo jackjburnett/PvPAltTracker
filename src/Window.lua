@@ -205,10 +205,10 @@ local function groupTab(parent,theme)
 end
 
 -- Keep the same meaning and white-text contrast across all three themes.
-local activityFill={
-    activityDone={.065,.355,.20,1},
-    activityOpen={.46,.35,.025,1},
-    questPending={.50,.135,.15,1},
+local statusFill={
+    statusGreen={.065,.355,.20,1},
+    statusYellow={.46,.35,.025,1},
+    statusRed={.50,.135,.15,1},
 }
 local nativeArt={
     odd="auctionhouse-rowstripe-1",even="auctionhouse-rowstripe-2",
@@ -223,7 +223,7 @@ local function cellArt(b,style,font)
     end
     if b.nativeHeader then return end
     style=style or "clear"
-    local fill=activityFill[style]
+    local fill=statusFill[style]
     if UI.theme=="Blizzard" then
         -- Pooled cells may still have a favourite or current-character tint.
         b.fill:SetVertexColor(1,1,1,1)
@@ -300,6 +300,7 @@ local function place(b,x,y,w,h,label,style,click,tooltip,align,font)
         b.Right:SetHeight(h-1)
     end
     cellArt(b,style,font)
+    if statusFill[style] then label=A.Paint("ffffff",label) end
     if not b.skinFont then b.label:SetFontObject(font or "GameFontHighlight") end
     b.label:SetJustifyH(align or "CENTER")
     if b.highlight and b.highlight:IsShown() and (not (click or tooltip) or b.label:GetText()~=label) then

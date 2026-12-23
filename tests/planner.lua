@@ -10,6 +10,7 @@ A.Season = {
     setting=5000, perSetting=3, reagent=2500,
     settingInventorySlots={[1]=true,[6]=true,[9]=true},
     jewelrySlots={[2]=true,[11]=true,[12]=true},
+    enchantSlots={[1]=true,[3]=true,[5]=true,[7]=true,[8]=true,[11]=true,[12]=true,[16]=true,[17]=true},
 }
 local function character(...)
     local c = {
@@ -48,6 +49,7 @@ p = A.Plan(c)
 eq(p.setup, "twohand", "equipped two-hander")
 eq(p.slots, 15, "single weapon denominator")
 eq(p.rows[17].skipped, true, "off-hand disabled")
+eq(p.rows[17].slotStatus, "ignored", "two-hand skips second enchant")
 eq(p.targets, 3, "no incompatible OH target")
 eq(p.finished, 2, "weapon and one ring")
 eq(p.conquest.cost, 525, "only second ring left")
@@ -98,6 +100,7 @@ local made = add(c, "new", "INVTYPE_2HWEAPON", "craft")
 p = A.Plan(c)
 eq(p.rows[16].best, made, "new craft found")
 eq(p.rows[16].owned, weapon, "separate equipment count")
+eq(p.rows[16].slotStatus, "wrong", "craft still in bags")
 eq(c.choices[16].mode, "craft", "target preserved")
 eq(p.conquest.net, 0, "surplus clamped")
 c.choices[16] = {mode="conquest", replace={equipped=true}}
@@ -105,6 +108,7 @@ p = A.Plan(c)
 eq(p.finished, 0, "old purchase explicitly excluded")
 eq(p.tokens.used, 2, "two-hand redemption")
 eq(p.rows[16].credit, 1800, "weapon-only credit")
+eq(p.rows[16].slotStatus, "wrong", "explicit replacement overrides equipped match")
 c.stock.token = 1
 p = A.Plan(c)
 eq(p.tokens.used, 0, "no partial redemption")
@@ -169,9 +173,15 @@ local boots = add(c, "boots", "INVTYPE_FEET", "bloody", 8)
 p = A.Plan(c)
 eq(p.finished, 1, "deliberate Bloody target")
 eq(p.owned, 0, "no Conquest ownership")
+eq(p.rows[8].slotStatus, "unknown", "no enchant evidence in old snapshot")
+boots.link="|Hitem:123:0::::|h[Boots]|h"
+eq(A.Plan(c).rows[8].slotStatus, "unfinished", "Bloody Token target lacks enchant")
+boots.link="|Hitem:123:789::::|h[Boots]|h"
+eq(A.Plan(c).rows[8].slotStatus, "complete", "explicit Bloody Token target and enchanted")
 c.choices[8] = nil
 p = A.Plan(c)
 eq(p.finished, 0, "temporary in Auto")
+eq(p.rows[8].slotStatus, "wrong", "enchanted temporary item in Auto")
 eq(p.conquest.partial, true, "missing price flags currency")
 eq(p.partial, true, "missing price flags total")
 eq(p.rows[8].issue, "Price unknown", "missing price named")
@@ -227,16 +237,38 @@ local backup = add(c, "backup", "INVTYPE_WAIST", "conquest")
 c.choices[6] = {mode="keep", pin=backup.uid}
 p = A.Plan(c)
 eq(p.sockets.deferred, 1, "pinned bag item replaces current belt")
+eq(p.rows[6].slotStatus, "wrong", "equipped piece is not pinned item")
 eq(p.sockets.buy, 0, "wait for pinned item")
 c.choices[6] = {mode="keep"}
 eq(A.Plan(c).sockets.buy, 1, "Keep current instance")
 c.choices[6] = {mode="ignore"}
 eq(A.Plan(c).sockets.buy, 0, "no purchases for ignored slots")
+eq(A.Plan(c).rows[6].slotStatus, "ignored", "do not colour ignored slots")
 c = character(1)
 eq(A.Plan(c).rows[1].socket, "absent", "empty equipment slot")
+eq(A.Plan(c).rows[1].slotStatus, "wrong", "confirmed empty slot")
 c.items = nil
 eq(A.Plan(c).rows[1].socket, "unknown", "never scanned")
+eq(A.Plan(c).rows[1].slotStatus, "unknown", "awaiting first scan")
 eq(A.Plan(c).conquest.gross, 0, "no purchases before first inventory scan")
+
+c = character(1,3,7,10,15)
+local head = add(c,"head","INVTYPE_HEAD","tier",1,"gem")
+head.link = "|cnIQ4|Hitem:123:789:1234:::::|h[Head]|h|r"
+add(c,"shoulders","INVTYPE_SHOULDER","unknown",3)
+add(c,"legs","INVTYPE_LEGS","craft",7).link = "item:223::1234:"
+add(c,"hands","INVTYPE_HAND","conquest",10)
+add(c,"cloak","INVTYPE_CLOAK","conquest",15)
+p = A.Plan(c)
+eq(p.rows[1].slotStatus,"complete","enchanted and gemmed tier helm")
+eq(p.rows[3].slotStatus,"unknown","unverified item kind")
+eq(p.rows[7].slotStatus,"unfinished","empty leg kit field")
+eq(p.rows[10].slotStatus,"complete","gloves need no enchant")
+eq(p.rows[15].slotStatus,"complete","cloak needs no enchant")
+head.link = "item:123"
+eq(A.Plan(c).rows[1].slotStatus,"unknown","truncated link is not evidence of a missing enchant")
+c.stale = true
+eq(A.Plan(c).rows[10].slotStatus,"unknown","stale season needs a new snapshot")
 
 -- Read equipped sockets independently of best-owned matches and purchases.
 c = character(1,2,6,9,11,12)

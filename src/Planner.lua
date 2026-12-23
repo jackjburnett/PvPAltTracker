@@ -318,6 +318,40 @@ local function equippedSockets(r, c, s, season)
     if r.socket == "unknown" then s.gemUnknown = s.gemUnknown + 1 end
 end
 
+-- Saved links work for offline alts too. The second field is the permanent
+-- enchant, independent of temporary weapon buffs and the following gem IDs.
+local function enchantState(item)
+    local id = item.enchantID -- Demo items have no real hyperlink.
+    if item.link then
+        local field = item.link:match("item:%d+:(%-?%d*):")
+        id = field == "" and 0 or tonumber(field)
+    end
+    if not id then return "unknown" end
+    return id == 0 and "missing" or "applied"
+end
+
+-- A purchase can be covered by a piece in storage. Only the equipped
+-- instance assigned to this slot can make the slot itself complete.
+local function slotStatus(r, c, season)
+    if r.skipped or r.mode == "ignore" then return "ignored" end
+    if not c.items or c.stale then return "unknown" end
+    local item = r.equipped
+    if not item then return "wrong" end
+    if not r.done or r.best ~= item then
+        if item.kind == "unknown" and not r.choice.pin
+            and not (r.choice.replace and r.choice.replace[item.uid]) then return "unknown" end
+        return "wrong"
+    end
+    if season.enchantSlots[r.slot] and r.weapon ~= "shield" and r.weapon ~= "off" then
+        r.enchant = enchantState(item)
+    end
+    if r.enchant == "missing" or r.socket == "none" or (r.empty or 0) > 0 then
+        return "unfinished"
+    end
+    if r.enchant == "unknown" or r.socket == "unknown" then return "unknown" end
+    return "complete"
+end
+
 local function sockets(p, c, stock, season)
     local s = {socketed=0, missing=0, owned=stock.setting or 0, buy=0, empty=0,
         gems=0, gemUnknown=0, settingSlots=0,
@@ -326,6 +360,7 @@ local function sockets(p, c, stock, season)
     for _, slot in ipairs(A.Slots) do
         local r = p.rows[slot]
         equippedSockets(r, c, s, season)
+        r.slotStatus = slotStatus(r, c, season)
         if r.settingSlot then
             s.settingSlots = s.settingSlots + 1
             local state = r.socket

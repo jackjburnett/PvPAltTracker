@@ -168,7 +168,8 @@ function A.Command(input)
     else say("/pvat  |  /pvat refresh  |  /pvat debug  |  /pvat demo") end
 end
 
-local itemEvents={ITEM_UPGRADE_MASTER_UPDATE=true,SOCKET_INFO_SUCCESS=true,UNIT_INVENTORY_CHANGED=true,BAG_UPDATE_DELAYED=true,PLAYER_EQUIPMENT_CHANGED=true,PLAYERBANKSLOTS_CHANGED=true,
+local itemEvents={ITEM_UPGRADE_MASTER_UPDATE=true,SOCKET_INFO_SUCCESS=true,ENCHANT_SPELL_COMPLETED=true,
+    ITEM_CHANGED=true,UNIT_INVENTORY_CHANGED=true,BAG_UPDATE_DELAYED=true,PLAYER_EQUIPMENT_CHANGED=true,PLAYERBANKSLOTS_CHANGED=true,
     BANK_TABS_CHANGED=true,BANKFRAME_OPENED=true,BANKFRAME_CLOSED=true}
 local activityEvents={}
 local function register(event)

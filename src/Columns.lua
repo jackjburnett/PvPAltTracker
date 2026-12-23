@@ -11,8 +11,8 @@ local stateNames={done="Done",available="Available",unknown="Unknown",unavailabl
 local stateColors={done="good",available="gold",offered="gold",unknown="dim",progress="text",ready="aqua"}
 local short={done="Done",available="Open",offered="Offer",unknown="?",unavailable="-",progress="Active",ready="Ready"}
 -- Ready still needs a hand-in. Only confirmed rewards use the completed colour.
-local activityStyle={done="activityDone",available="activityOpen",ready="activityOpen",
-    offered="questPending",progress="questPending"}
+local activityStyle={done="statusGreen",available="statusYellow",ready="statusYellow",
+    offered="statusRed",progress="statusRed"}
 local function statusText(v)
     local s=v and v.status or "unknown"
     local text=short[s]
@@ -214,7 +214,6 @@ local function activityColumn(def,period,prefix)
             end
         end
         if previous and v.pending then text=text.." ?" end
-        if fill then text=paint("ffffff",text) end
         local function tooltip()
             local message=detail(def,v,daily)
             if previous then

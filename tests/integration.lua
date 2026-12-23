@@ -197,6 +197,11 @@ do
     local toggle=canvas.controls.minimap
     assert(canvas.shown and not A.UI.frame and toggle.parent==canvas.controls.Blizzard.parent)
     assert(toggle.template=="UICheckButtonTemplate" and toggle.checked)
+    for _,control in ipairs(frames) do
+        if control.parent==toggle.parent and control~=toggle then
+            assert(toggle.y+toggle.h<=control.y,"Show minimap icon should be first in General")
+        end
+    end
     option("minimap")
     assert(db.prefs.hideMinimap and not mapButton.shown and not toggle.checked)
     closeOptions()
@@ -266,6 +271,8 @@ event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
 assert(c.ilvl==332.4 and scans==beforeGems+3)
 event("ITEM_UPGRADE_MASTER_UPDATE") flush()
 assert(scans==beforeGems+4)
+event("ENCHANT_SPELL_COMPLETED",true) event("ITEM_CHANGED","old","new") flush()
+assert(scans==beforeGems+5,"Changing an enchant must refresh the inventory once")
 GetAverageItemLevel=originalLevel
 event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
 local ui=A.UI
@@ -370,7 +377,10 @@ click(find("Settings"))
 assert(not canvas.controls.EllesmereUI.enabled and canvas.shown and not ui.frame.shown)
 local general,columns=canvas.controls.General,canvas.controls["Shown Columns"]
 assert(general.x==columns.x and general.y+general.h<=columns.y,"Settings navigation should be vertical")
-assert(canvasLeft(canvas.controls.PvPAT)>=canvasLeft(general)+general.w,"Appearance controls must be right of navigation")
+local blizzard,ellesmere,pvpat=canvas.controls.Blizzard,canvas.controls.EllesmereUI,canvas.controls.PvPAT
+assert(canvasLeft(blizzard)>=canvasLeft(general)+general.w,"Appearance controls must be right of navigation")
+assert(blizzard.x+blizzard.w<=ellesmere.x and ellesmere.x+ellesmere.w<=pvpat.x,
+    "Window appearance buttons should be alphabetical from left to right")
 assert(canvasLeft(canvas.controls.cqBalance)>=canvasLeft(columns)+columns.w,"Column controls must be right of navigation")
 assert(canvas.controls.Blizzard.parent.shown and not canvas.controls.cqBalance.parent.shown)
 assert(not canvas.controls.settings,"Removed JS column must not remain configurable")
@@ -437,27 +447,49 @@ end
 local function plainText(b)
     return (b.label.value:gsub("|cff%x%x%x%x%x%x",""):gsub("|r",""))
 end
-local function checkActivityColor(cell,expected)
+local function checkStatusColor(cell,expected)
     local color=assert(cell.fill.color)
     local r,g,b=color:match("([^,]+),([^,]+),([^,]+)")
     r,g,b=tonumber(r),tonumber(g),tonumber(b)
     if expected=="green" then assert(g>r and g>b)
     elseif expected=="red" then assert(r>2*g and r>2*b)
     elseif expected=="yellow" then assert(r>=g and g>r*.7 and g>2*b)
-    else error("Unexpected activity colour") end
-    assert(cell.label.value=="|cffffffff"..plainText(cell).."|r","Activity cell must have white text")
+    else error("Unexpected status colour") end
+    assert(cell.label.value=="|cffffffff"..plainText(cell).."|r","Status cell must have white text")
     if ui.theme=="Blizzard" then assert(cell.fill.tint=="1,1,1,1" and cell.highlight.alpha<=.1) end
     return color
 end
 local function checkGearLevels(width)
     local compact=width<922
     local headers,head=gearRow(131),gearRow(155)
+    assert(headers[1].tip:find("Equipped gear",1,true))
+    local green=checkStatusColor(head[1],"green")
+    assert(head[1].tip():find("Complete for this target",1,true))
+    assert(head[2].fill.color~=green and head[1].action,"Only the slot gets a status fill")
+    local chest=gearRow(155+4*23)[1]
+    checkStatusColor(chest,"yellow")
+    assert(chest.tip():find("Missing enchant",1,true))
+    local wrists=gearRow(155+5*23)[1]
+    checkStatusColor(wrists,"yellow")
+    assert(wrists.tip():find("1 gem",1,true))
     for _,j in ipairs({3,5}) do
         assert(plainText(headers[j])==(compact and "iLvl" or "iLvl / PvP"))
         assert(plainText(head[j])==(compact and "321" or "321 / 344"))
         assert(head[j].tip():find("Item level: 321",1,true) and head[j].tip():find("PvP scaling: 344",1,true))
     end
     assert(find("PvP iLvl 344").tip():find("Equipped: 321.00",1,true))
+    -- Only seven rows fit at minimum height with Blizzard's title bar.
+    local function slotCell(index) return gearRow(155+(index-1-ui.offset)*23)[1] end
+    ui:Scroll(-1)
+    local waist=slotCell(8)
+    checkStatusColor(waist,"yellow")
+    assert(waist.tip():find("socket and gem",1,true))
+    ui:Scroll(-10)
+    checkStatusColor(slotCell(11),"green")
+    checkStatusColor(slotCell(12),"yellow")
+    checkStatusColor(slotCell(15),"red")
+    checkStatusColor(slotCell(16),"green")
+    ui:Scroll(10)
 end
 for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
     demo.prefs.theme=theme
@@ -490,14 +522,14 @@ for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
                 end
                 local expected={Overview="Rating,Currency,Activities",Dailies="Unrated / Random,Rated",Weeklies="Current,Previous"}
                 assert(table.concat(groups,",")==expected[view])
-                if view~="Overview" then checkActivityColor(find("Done|r"),"green") end
+                if view~="Overview" then checkStatusColor(find("Done|r"),"green") end
                 if view=="Dailies" then
-                    checkActivityColor(find("Open|r"),"yellow")
+                    checkStatusColor(find("Open|r"),"yellow")
                 elseif view=="Weeklies" then
-                    checkActivityColor(find("Ready|r"),"yellow")
-                    checkActivityColor(find("Offer|r"),"red")
-                    checkActivityColor(find("4/10|r"),"red")
-                    checkActivityColor(find("8/12|r"),"red")
+                    checkStatusColor(find("Ready|r"),"yellow")
+                    checkStatusColor(find("Offer|r"),"red")
+                    checkStatusColor(find("4/10|r"),"red")
+                    checkStatusColor(find("8/12|r"),"red")
                     local sparks=demo.chars["demo-1"].weekly.sparks
                     local cell=find("4/10|r")
                     assert(cell.x==A.WeekliesView[1].x and cell.y==95+ui.inset)
@@ -509,7 +541,7 @@ for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
                     end
                     sparks.status="progress"
                     ui:Draw()
-                    checkActivityColor(cell,"red")
+                    checkStatusColor(cell,"red")
                 end
             end
             for page=1,ui.pageCount do
@@ -538,6 +570,8 @@ for _,w in ipairs({921,922,1236}) do
     ui:Switch("Gear",cinder.guid) check()
     checkGearLevels(w)
     local cloak=gearRow(155+3*23)
+    checkStatusColor(cloak[1],"red")
+    assert(cloak[1].tip():find("in the bank",1,true))
     assert(plainText(cloak[3]):find("318",1,true))
     assert(plainText(cloak[5]):find("322",1,true) and cloak[5].tip():find("Bank",1,true))
 end
@@ -647,19 +681,20 @@ end
 click(find("Mark reward",true))
 assert(first.daily.bg.manual and not c.daily.bg.manual)
 local manualCell=find("Done*|r")
-checkActivityColor(manualCell,"green")
+checkStatusColor(manualCell,"green")
 click(manualCell)
 click(find("Mark available",true))
 assert(plainText(manualCell)=="Open*")
-checkActivityColor(manualCell,"yellow")
+checkStatusColor(manualCell,"yellow")
 click(manualCell)
 click(find("Use automatic tracking",true))
 assert(first.daily.bg==auto)
-checkActivityColor(manualCell,"green")
+checkStatusColor(manualCell,"green")
 click(find("Cinder")) check()
 local alt=demo.chars["demo-1"]
 click(find("Head")) click(find("Craft PvP",true))
 assert(alt.choices[1].mode=="craft")
+checkStatusColor(find("Head|r"),"red")
 click(find("Head")) click(find("Override cost",true))
 ui.menu.input:SetText("12")
 click(ui.menu.save)
@@ -668,6 +703,12 @@ click(find("Head")) click(find("Require a new",true))
 assert(alt.choices[1].replace)
 click(find("Head")) click(find("reset slot",true))
 assert(not alt.choices[1])
+local slot=find("Head|r")
+local ready=checkStatusColor(slot,"green")
+click(slot) click(find("Ignore",true))
+assert(slot.fill.color~=ready and slot.tip():find("Ignored",1,true))
+click(slot) click(find("reset slot",true))
+checkStatusColor(slot,"green")
 click(find("Character"))
 assert(alt.perSpec and A.Choices(alt)~=alt.choices)
 assert(not find("Gemmed").action and find("3/5 gems") and find("Armour 2/3 socketed"))
@@ -680,6 +721,7 @@ click(find("Gladiator's Crown"))
 click(find("Unpin and return to Auto",true))
 assert(not A.Choices(alt)[1] and A.GetPlan(alt).rows[1].socket=="gem")
 ui:Switch("Gear","demo-2")
+checkStatusColor(gearRow(155+23)[1],"yellow")
 assert(not find("1/2 gemmed").action and find("1/2 gemmed").tip():find("1 empty",1,true))
 A.Command("debug")
 A.Command("demo")
@@ -711,4 +753,4 @@ assert(restored.shown and math.abs(restored.mapX-mapButton.mapX)<.001)
 restored.scripts.OnDragStart()
 restored:Hide()
 assert(not restored.scripts.OnUpdate)
-output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity colours, hover layering and cleanup, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")
+output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, gear item levels, passive group tabs, activity breakpoints, previous columns, options, favourites")

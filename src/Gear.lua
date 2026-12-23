@@ -148,8 +148,30 @@ local function rowCost(r)
     if not r.price then return paint(C.warn,"?") end
     return paint(C.gold,r.price..unit[r.cost]..(r.issue and "?" or ""))
 end
+local slotStyle={complete="statusGreen",unfinished="statusYellow",wrong="statusRed"}
+local slotLegend="Equipped gear\nGreen   Complete for this target\nYellow   Needs an enchant, socket or gem\nRed   Missing or incorrect piece\nUncoloured   Ignored or unverified"
+local function slotTip(r)
+    if r.slotStatus=="complete" then return paint(C.good,"Complete for this target.") end
+    if r.slotStatus=="wrong" then
+        local reason=r.equipped and "Equipped item does not match the plan." or "Nothing equipped."
+        if r.done then
+            local where=r.best.loc=="equip" and "in another slot" or r.best.loc=="bank" and "in the bank" or "in your bags"
+            reason=reason.."\nTarget piece "..where.."."
+        end
+        return paint(C.bad,reason)
+    end
+    if r.slotStatus=="ignored" then return paint(C.dim,"Ignored in this plan.") end
+    if r.slotStatus=="unknown" then
+        return paint(C.dim,"Unverified. Log in on this character to refresh.")
+    end
+    local missing={}
+    if r.enchant=="missing" then missing[#missing+1]=r.slot==7 and "leg enhancement" or "enchant" end
+    if r.socket=="none" then missing[#missing+1]="socket and gem"
+    elseif (r.empty or 0)>0 then missing[#missing+1]=r.empty==1 and "1 gem" or r.empty.." gems" end
+    return paint("ffda65","Missing "..table.concat(missing,", ")..".")
+end
 local function rowTip(c,r)
-    local t={A.SlotNames[r.slot].."  /  "..modes[r.mode],modeHelp[r.mode]}
+    local t={A.SlotNames[r.slot].."  /  "..modes[r.mode],slotTip(r),modeHelp[r.mode]}
     if r.choice.pin then t[#t+1]="Pinned: "..r.choice.pin end
     if r.choice.replace then t[#t+1]="Require a replacement for existing candidates." end
     if r.weapon then t[#t+1]=weaponNames[r.targetID and "dualTwo" or r.weapon] end
@@ -306,7 +328,7 @@ function UI:Gear(c)
     local x=11
     for i,label in ipairs({"Slot","Equipped",levelHead,"Best owned",levelHead,"Target","Missing","Socket"}) do
         local level=i==3 or i==5
-        local tip=level and "Item level\nCurrent level of this piece. PvP shows its verified seasonal scaling level when known.\nHover over an item for both values." or nil
+        local tip=i==1 and slotLegend or level and "Item level\nCurrent level of this piece. PvP shows its verified seasonal scaling level when known.\nHover over an item for both values." or nil
         self:Cell(x,131,widths[i],23,paint(C.gold,label),"head",nil,tip,
             (i==1 or i==2 or i==4) and "LEFT" or "CENTER","GameFontHighlightSmall")
         x=x+widths[i]
@@ -320,7 +342,7 @@ function UI:Gear(c)
         local function open(_,b) edit(c,r,b) end
         local function tooltip() return rowTip(c,r) end
         x=11
-        self:Cell(x,y,slotWidth,23,A.SlotNames[slot],style,open,tooltip,"LEFT","GameFontHighlightSmall")
+        self:Cell(x,y,slotWidth,23,A.SlotNames[slot],slotStyle[r.slotStatus] or style,open,tooltip,"LEFT","GameFontHighlightSmall")
         x=x+slotWidth
         for j=2,3 do
             local i
