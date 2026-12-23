@@ -7,7 +7,7 @@ Track PvP ratings, daily wins, weekly quests and gear costs across your alts in 
 - **Overview** — Compare PvP item levels and ratings for Solo Shuffle, 2v2, 3v3, Rated Battlegrounds and Battleground Blitz.
 - **Activities** — Check daily wins and weekly quest progress at a glance. Unfinished quests from previous weeks appear separately.
 - **Gear** — Plan purchases and crafts, spot empty sockets and check your remaining costs in Conquest, Honor and Bloody Tokens.
-- **Customisation** — Choose your columns, keep favourites at the top and use the Blizzard or Custom theme. EllesmereUI is also supported if installed with third-party skins enabled.
+- **Customisation** — Choose your columns and keep favourites at the top. **PvPAT** is the default theme. Under **General**, you can switch to **Blizzard** or to **EllesmereUI** if its third-party skins are enabled.
 
 ## Getting started
 

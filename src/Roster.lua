@@ -36,6 +36,7 @@ function A.Database(db)
     db.chars = db.chars or {}
     local f = db.prefs or {}
     db.prefs = f
+    if not f.theme or f.theme=="Custom" then f.theme="PvPAT" end
     f.columns = f.columns or {}
     f.filters,f.showHidden = nil,nil
     f.needed=f.needed or {}

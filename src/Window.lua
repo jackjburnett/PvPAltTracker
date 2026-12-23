@@ -109,7 +109,7 @@ local function hasSkin()
 end
 local function themeName()
     local pref=A.db.prefs.theme
-    if pref=="Custom" or (pref=="EllesmereUI" and hasSkin()) then return pref end
+    if pref=="PvPAT" or (pref=="EllesmereUI" and hasSkin()) then return pref end
     return "Blizzard"
 end
 A.HasSkin=hasSkin
@@ -274,7 +274,7 @@ function UI:ApplyTheme()
         if theme=="Blizzard" then
             shell=CreateFrame("Frame",nil,f,"BasicFrameTemplateWithInset")
             shell.CloseButton:SetScript("OnClick",function() f:Hide() end)
-        elseif theme=="Custom" then
+        elseif theme=="PvPAT" then
             shell=panel(nil,f)
             shell:EnableMouse(false)
         else

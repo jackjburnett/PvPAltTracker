@@ -114,7 +114,7 @@ local function currency(parent,key,title,y)
 end
 local function makeGeneral(general)
     label(general,"Window appearance",16,15,"GameFontNormalLarge")
-    for i,theme in ipairs({"Blizzard","Custom","EllesmereUI"}) do
+    for i,theme in ipairs({"PvPAT","Blizzard","EllesmereUI"}) do
         local b=push(general,theme,theme,16+143*(i-1),46,139,function()
             A.db.prefs.theme=theme
         end,function() return A.ThemeName()==theme end)

@@ -155,6 +155,11 @@ for line in io.lines("PvPAltTracker.toc") do
 end
 local old=A.Database({prefs={filters={daily=true},showHidden=true,sort="age"}})
 assert(old.prefs.sort=="ilvl" and not old.prefs.filters and not old.prefs.showHidden)
+assert(old.prefs.theme=="PvPAT")
+assert(A.Database({version=2,prefs={theme="Custom"}}).prefs.theme=="PvPAT")
+for _,theme in ipairs({"PvPAT","Blizzard","EllesmereUI"}) do
+    assert(A.Database({version=2,prefs={theme=theme}}).prefs.theme==theme)
+end
 local scans,bank,pending=0,false,false
 function A.ScanItems(c,open)
     scans,bank=scans+1,open
@@ -336,6 +341,10 @@ local function checkActivityButtons()
     assert(math.abs(midpoint-ui.w/2)<=2,"Activity controls should be centred")
 end
 A.Command("") check()
+assert(ui.theme=="PvPAT" and db.prefs.theme=="PvPAT" and ui.shell.template=="BackdropTemplate")
+click(find("Settings"))
+assert(canvas.controls.PvPAT and not canvas.controls.Custom)
+option("Blizzard") closeOptions() check()
 assert(ui.theme=="Blizzard" and ui.shell.template=="BasicFrameTemplateWithInset")
 assert(find("Character").template=="ColumnDisplayButtonNoScriptsTemplate")
 assert(find("344|r").fill.atlas=="auctionhouse-ui-row-select")
@@ -361,7 +370,7 @@ click(find("Settings"))
 assert(not canvas.controls.EllesmereUI.enabled and canvas.shown and not ui.frame.shown)
 local general,columns=canvas.controls.General,canvas.controls["Shown Columns"]
 assert(general.x==columns.x and general.y+general.h<=columns.y,"Settings navigation should be vertical")
-assert(canvasLeft(canvas.controls.Blizzard)>=canvasLeft(general)+general.w,"Appearance controls must be right of navigation")
+assert(canvasLeft(canvas.controls.PvPAT)>=canvasLeft(general)+general.w,"Appearance controls must be right of navigation")
 assert(canvasLeft(canvas.controls.cqBalance)>=canvasLeft(columns)+columns.w,"Column controls must be right of navigation")
 assert(canvas.controls.Blizzard.parent.shown and not canvas.controls.cqBalance.parent.shown)
 assert(not canvas.controls.settings,"Removed JS column must not remain configurable")
@@ -370,8 +379,8 @@ for _,frame in ipairs(frames) do
     if frame.value and frame.value:find("by Karvel",1,true) then credit=true break end
 end
 assert(credit,"Missing settings author credit")
-option("Custom") closeOptions() check()
-assert(ui.theme=="Custom" and db.prefs.theme=="Custom")
+option("PvPAT") closeOptions() check()
+assert(ui.theme=="PvPAT" and db.prefs.theme=="PvPAT")
 assert(not find("Character").nativeHeader and not find("344|r").skinFont)
 local looksChanged,accent=nil,.2
 local enabled=true
@@ -450,7 +459,7 @@ local function checkGearLevels(width)
     end
     assert(find("PvP iLvl 344").tip():find("Equipped: 321.00",1,true))
 end
-for _,theme in ipairs({"Custom","EllesmereUI","Blizzard"}) do
+for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
     demo.prefs.theme=theme
     -- Check the narrow-control and logo transitions on both sides, including odd widths.
     for _,width in ipairs({811,812,1090,1091,1092}) do
