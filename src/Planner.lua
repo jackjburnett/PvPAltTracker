@@ -106,6 +106,7 @@ local function completes(row, item)
     if row.targetID and item.id ~= row.targetID then return false end
     if choice.weapon == row.weapon and choice.weapon and choice.weapon ~= weapon(item) then return false end
     if row.mode == "auto" then return qualified[item.kind] == true end
+    if row.mode == "conquest" and item.kind == "tier" then return true end
     return row.mode == item.kind
 end
 
@@ -235,7 +236,7 @@ local function purchase(p, row, season)
     local key = row.targetID and "dualTwo" or row.weapon or row.slot
     local price = row.choice.cost or (season[cost] and season[cost][key])
     row.cost, row.price = cost, price
-    local w = cost == "bloody" and p.bloody or p.conquest
+    local w = cost == "craft" and p.conquest or p[cost]
     if row.unresolved and not row.choice.cost then
         row.price, row.issue = nil, "Choose a weapon setup"
         issue(p, A.SlotNames[row.slot].." - "..row.issue, w)
@@ -292,10 +293,10 @@ local function credits(p, stock, season)
     t.buy = math.max(0, t.need - t.owned)
 end
 
--- Gem occupancy follows the equipped instance even if the target is a
--- different ring, a pinned bank item or an ignored slot.
-local function equippedSockets(r, c, s, season)
-    local item, slot = r.equipped, r.slot
+-- Both gear views use the same interpretation of stored item data.
+-- Only the equipped copy contributes to gem and settings totals.
+local function socketDetails(r, item, c, season)
+    local slot = r.slot
     r.settingSlot = season.settingInventorySlots[slot]
     local jewelry = season.jewelrySlots[slot]
     if not item then
@@ -307,15 +308,12 @@ local function equippedSockets(r, c, s, season)
             r.socketCount = item.socketCount or 1
             r.gemCount = item.gemCount or (r.socket == "gem" and r.socketCount or 0)
             r.empty = math.max(0, r.socketCount - r.gemCount)
-            s.gems = s.gems + r.gemCount
-            s.empty = s.empty + r.empty
         elseif not r.socket and jewelry then
             r.socket = item.socketCount == 0 and "noSocket" or "unknown"
         elseif not r.socket and r.settingSlot then
             r.socket = "unknown"
         end
     end
-    if r.socket == "unknown" then s.gemUnknown = s.gemUnknown + 1 end
 end
 
 -- Saved links work for offline alts too. The second field is the permanent
@@ -330,9 +328,17 @@ local function enchantState(item)
     return id == 0 and "missing" or "applied"
 end
 
+local function enhancements(r, item, c, season)
+    socketDetails(r, item, c, season)
+    if item and season.enchantSlots[r.slot] then
+        local kind = weapon(item)
+        if kind ~= "shield" and kind ~= "off" then r.enchant = enchantState(item) end
+    end
+end
+
 -- A purchase can be covered by a piece in storage. Only the equipped
 -- instance assigned to this slot can make the slot itself complete.
-local function slotStatus(r, c, season)
+local function slotStatus(r, c)
     if r.skipped or r.mode == "ignore" then return "ignored" end
     if not c.items or c.stale then return "unknown" end
     local item = r.equipped
@@ -341,9 +347,6 @@ local function slotStatus(r, c, season)
         if item.kind == "unknown" and not r.choice.pin
             and not (r.choice.replace and r.choice.replace[item.uid]) then return "unknown" end
         return "wrong"
-    end
-    if season.enchantSlots[r.slot] and r.weapon ~= "shield" and r.weapon ~= "off" then
-        r.enchant = enchantState(item)
     end
     if r.enchant == "missing" or r.socket == "none" or (r.empty or 0) > 0 then
         return "unfinished"
@@ -355,12 +358,19 @@ end
 local function sockets(p, c, stock, season)
     local s = {socketed=0, missing=0, owned=stock.setting or 0, buy=0, empty=0,
         gems=0, gemUnknown=0, settingSlots=0,
-        deferred=0, unknown=0, ignored=0, absent=0, ineligible=0, partial=false, optionalHonor=0}
+        deferred=0, unknown=0, ignored=0, absent=0, ineligible=0, partial=false, honor=0, optionalHonor=0}
     p.sockets = s
     for _, slot in ipairs(A.Slots) do
         local r = p.rows[slot]
-        equippedSockets(r, c, s, season)
-        r.slotStatus = slotStatus(r, c, season)
+        enhancements(r, r.equipped, c, season)
+        if r.best ~= r.equipped then
+            r.bestDetails = {slot=slot}
+            enhancements(r.bestDetails, r.best, c, season)
+        end
+        s.gems = s.gems + (r.gemCount or 0)
+        s.empty = s.empty + (r.empty or 0)
+        if r.socket == "unknown" then s.gemUnknown = s.gemUnknown + 1 end
+        r.slotStatus = slotStatus(r, c)
         if r.settingSlot then
             s.settingSlots = s.settingSlots + 1
             local state = r.socket
@@ -371,6 +381,7 @@ local function sockets(p, c, stock, season)
             end
             if r.mode == "ignore" then s.ignored = s.ignored + 1
             elseif state == "unknown" then
+                s.partial = true
                 issue(p, A.SlotNames[slot].." - socket unknown", p.honor)
             elseif state ~= "absent" and (not r.done or r.best ~= r.equipped) then
                 r.deferred = true
@@ -379,8 +390,9 @@ local function sockets(p, c, stock, season)
         end
     end
     if c.scanPending or not c.items then
-        p.honor.partial = true
+        s.partial, p.honor.partial = true, true
     elseif s.missing > 0 and not stock.setting then
+        s.partial = true
         issue(p, "Setting stock unknown", p.honor)
     else
         s.buy = math.max(0, s.missing - s.owned)
@@ -388,14 +400,14 @@ local function sockets(p, c, stock, season)
     if s.buy > 0 then
         if not season.setting then issue(p, "Honor per setting unknown", p.honor) end
         if not season.perSetting then issue(p, "Reagents per setting unknown", p.honor) end
-        p.honor.gross = s.buy * (season.setting or 0)
+        s.honor = s.buy * (season.setting or 0)
+        p.honor.gross = p.honor.gross + s.honor
         p.reagent.need = s.buy * (season.perSetting or 0)
         useStock(p.reagent)
         if p.reagent.need > 0 and not stock.reagent then issue(p, "Reagent stock unknown", p.honor) end
         if p.reagent.buy > 0 and not season.reagent then issue(p, "Optional reagent price unknown", p.honor) end
         s.optionalHonor = p.reagent.buy * (season.reagent or 0)
     end
-    s.partial = p.honor.partial
 end
 
 function A.Plan(c, choices, season)
@@ -428,6 +440,7 @@ function A.Plan(c, choices, season)
             and (row.mode == "auto" or row.mode == "conquest") then
             row.targetID = season.dualTwoID
         end
+        if row.mode == "auto" and choice.replace then row.mode = "conquest" end
         p.rows[slot] = row
         for _, item in ipairs(items) do
             if fits(row, item) then
@@ -442,6 +455,15 @@ function A.Plan(c, choices, season)
     assign(p.rows, "best")
     for _, slot in ipairs(A.Slots) do
         local r = p.rows[slot]
+        -- The implicit plan accepts equivalent PvP crafts and tier. Its label
+        -- follows the assigned piece, independently of the current gear view.
+        r.done = completes(r, r.best)
+        r.target = r.mode
+        if r.mode == "auto" then
+            r.target = r.done and r.best.kind == "craft" and "craft" or "conquest"
+        elseif r.mode == "conquest" and r.choice.replace then
+            r.target = "replacement"
+        end
         if not r.skipped then
             p.slots = p.slots + 1
             if r.owned then
@@ -451,7 +473,6 @@ function A.Plan(c, choices, season)
             end
             if r.mode ~= "ignore" then
                 p.targets = p.targets + 1
-                r.done = completes(r, r.best)
                 if not c.items then r.issue = "Awaiting first inventory scan"
                 elseif r.done then p.finished = p.finished + 1
                 else purchase(p, r, season) end

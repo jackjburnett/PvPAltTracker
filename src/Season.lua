@@ -50,6 +50,10 @@ local season = {
         [270833]=true, [277951]=true,
     },
 }
+-- Venomous Aspirant gear shares the Gladiator slot prices. Only Conquest
+-- purchases can use weapon tokens.
+season.honor = {}
+for slot, price in pairs(season.conquest) do season.honor[slot] = price end
 season.settingInventorySlots = {}
 for _, slot in pairs(season.settingSlots) do season.settingInventorySlots[slot] = true end
 A.Season = season

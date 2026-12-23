@@ -172,6 +172,21 @@ local function makeColumns(parent)
     label(parent,"Weekly choices apply to Current and Previous columns.",16,460,"GameFontHighlightSmall")
     label(parent,"A Previous column appears only for recorded carryovers.",16,480,"GameFontHighlightSmall")
 end
+local function makeGear(parent)
+    label(parent,"Gear view",16,15,"GameFontNormalLarge")
+    push(parent,"gearEquipped","Equipped",16,46,208,function()
+        A.db.prefs.gearView="equipped"
+    end,function() return A.db.prefs.gearView=="equipped" end)
+    push(parent,"gearBest","Best owned",228,46,208,function()
+        A.db.prefs.gearView="best"
+    end,function() return A.db.prefs.gearView=="best" end)
+    local help=label(parent,
+        "Equipped shows what each character is wearing. Best owned shows the item chosen for each target and whether it is equipped.\n\n"..
+        "Enchant and Socket describe the item shown. Slot colours always reflect equipped gear. Totals follow your plan.",
+        16,86,"GameFontHighlight")
+    help:SetWidth(420)
+    help:SetJustifyH("LEFT")
+end
 function A.RegisterOptions()
     panel=CreateFrame("Frame",nil,UIParent)
     panel:Hide()
@@ -185,19 +200,23 @@ function A.RegisterOptions()
     sidebar:SetPoint("BOTTOMRIGHT",panel,"BOTTOMLEFT",157,8)
     local general=CreateFrame("Frame",nil,panel)
     local columns=CreateFrame("Frame",nil,panel)
-    for _,area in ipairs({general,columns}) do
+    local gear=CreateFrame("Frame",nil,panel)
+    for _,area in ipairs({general,columns,gear}) do
         area:SetPoint("TOPLEFT",161,-51)
         area:SetPoint("BOTTOMRIGHT",-4,8)
     end
     navigation("General",1)
     navigation("Shown Columns",2)
+    navigation("Gear",3)
     refreshers[#refreshers+1]=function()
         general:SetShown(page=="General")
         columns:SetShown(page=="Shown Columns")
+        gear:SetShown(page=="Gear")
         demo:SetShown(not not A.db.demo)
     end
     makeGeneral(general)
     makeColumns(columns)
+    makeGear(gear)
     panel.OnRefresh=refresh
     panel:SetScript("OnShow",function()
         refresh()

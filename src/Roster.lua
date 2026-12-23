@@ -63,6 +63,7 @@ function A.Database(db)
     if f.sort=="settings" then f.sort,f.desc="name",false end
     if f.sort=="age" then f.sort="ilvl" end
     f.questTab = f.questTab=="Weeklies" and "Weeklies" or "Dailies"
+    f.gearView = f.gearView=="best" and "best" or "equipped"
     f.sort = f.sort or "name"
     return db
 end

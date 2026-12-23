@@ -2,16 +2,22 @@ local _, A = ...
 local UI,C,paint=A.UI,A.Colors,A.Paint
 local kindName={conquest="Conquest",tier="PvP tier",craft="Crafted PvP",honor="Honor",bloody="Bloody Token",
     old="Older season",other="Other",unknown="Unverified"}
-local modes={auto="Auto",keep="Keep",conquest="Buy CQ",craft="Craft PvP",bloody="Buy BT",ignore="Ignore"}
-local modeHelp={auto="Conquest, PvP tier or equivalent PvP craft. Budget a Conquest purchase if missing.",
-    keep="Keep the equipped item. To lock an exact instance, choose a candidate below.",
-    conquest="Require a vendor Conquest item.", craft="Require crafted PvP gear. Costs are Heraldry units.",
-    bloody="Plan a Bloody Token purchase. No Conquest is charged.",
-    ignore="Exclude from purchases and setting needs. Ownership remains visible."}
+local targets={"keep","conquest","craft","bloody","honor","replacement"}
+local modes={keep="Keep",conquest="Conquest",craft="Crafted",bloody="Bloody Tokens",honor="Honor",
+    replacement="Conq Replacement",ignore="-"}
+local modeHelp={
+    keep="Keep the equipped item. Click an item to pin an exact piece.",
+    conquest="Plan for Conquest gear or current PvP tier.",
+    craft="Plan for crafted PvP gear. Costs are shown in Heraldry units.",
+    bloody="Plan for Bloody Token gear. Some slots have no vendor item.",
+    honor="Plan for Honor gear. The Honor total also includes Jeweler's Settings.",
+    replacement="Require a new Conquest piece. Items you already own when you select this target are excluded.",
+    ignore="This slot was excluded in an earlier plan. Choose a target to include it.",
+}
 local setupNames={auto="Auto",dual="Dual wield",twohand="Two-hand",shield="Shield",offhand="Held off-hand",titan="Dual 2H"}
 local weaponNames={one="One-hand",caster="Caster main hand",two="Two-hand",off="Held off-hand",shield="Shield",dualTwo="Fury Battleaxe"}
 local socketNames={none="Missing",noSocket="No socket",empty="Empty",gem="Gemmed",ineligible="Ineligible",absent="No item",unknown="Unknown"}
-local unit={conquest=" CQ",bloody=" BT",craft=" Heraldry"}
+local unit={conquest=" CQ",bloody=" BT",craft=" Heraldry",honor=" Honor"}
 local zone={equip="Equipped",bag="Bags",bank="Bank"}
 local function issues(p)
     if not p.partial then return "" end
@@ -26,7 +32,7 @@ function A.OwnershipTip(c,p)
         "\n"..p.equipped.." equipped   "..p.bags.." bags   "..p.bank.." bank"..
         "\nCounts unique Conquest, PvP tier and equivalent crafted pieces, including ignored slots."..
         "\n"..setupNames[p.setup].." / "..p.slots.." usable slots."..
-        "\n"..p.finished.."/"..p.targets.." targets finished, excluding Ignore."..
+        "\n"..p.finished.."/"..p.targets.." targets finished, excluding skipped slots."..
         "\nInventory: "..A.Age(c.itemsAt or (c.items and c.seen)).."  /  Bank: "..A.Age(c.bankAt)..issues(p)
 end
 local function stock(name,r)
@@ -35,22 +41,20 @@ end
 function A.WalletTip(title,p,k)
     local w=p[k]
     local t={title.."  /  shopping list"}
+    for _,slot in ipairs(A.Slots) do
+        local r=p.rows[slot]
+        if r.cost==k or (k=="conquest" and r.cost=="craft") then
+            t[#t+1]=A.SlotNames[slot].."   "..(r.price or "?")..unit[r.cost]..(r.credit and "   covered by token" or "")
+        end
+    end
     if k=="honor" then
         t[#t+1]=p.sockets.buy.." settings at "..((A.db.prices or A.Season).setting or "?").." Honor each"
         t[#t+1]=stock("Infused Heliotrope",p.reagent)
         t[#t+1]="Optional reagent purchase: +"..p.sockets.optionalHonor.." Honor (excluded)"
-    else
-        for _,slot in ipairs(A.Slots) do
-            local r=p.rows[slot]
-            if r.cost==k or (k=="conquest" and r.cost=="craft") then
-                t[#t+1]=A.SlotNames[slot].."   "..(r.price or "?")..unit[r.cost]..(r.credit and "   covered by token" or "")
-            end
-        end
-        if k=="conquest" then
-            t[#t+1]=stock("Heraldry",p.heraldry)
-            t[#t+1]="Heraldry shortage: "..p.heraldry.buy.." x "..((A.db.prices or A.Season).heraldry or "?").." CQ"
-            t[#t+1]="Weapon tokens: "..p.tokens.used.." of "..p.tokens.owned.." applied"
-        end
+    elseif k=="conquest" then
+        t[#t+1]=stock("Heraldry",p.heraldry)
+        t[#t+1]="Heraldry shortage: "..p.heraldry.buy.." x "..((A.db.prices or A.Season).heraldry or "?").." CQ"
+        t[#t+1]="Weapon tokens: "..p.tokens.used.." of "..p.tokens.owned.." applied"
     end
     t[#t+1]="Gross "..w.gross.."   -   Credits "..w.credit.."   =   Cost "..w.cost
     t[#t+1]="Balance "..(w.unknown and "?" or w.balance).."   /   Earn "..A.Net(w)
@@ -79,7 +83,7 @@ function A.SocketTip(p)
         "\n"..s.deferred.." deferred   "..s.unknown.." unknown   "..s.ignored.." ignored"..
         "\n"..s.ineligible.." ineligible   "..s.absent.." absent"..
         "\n"..stock("Infused Heliotrope",p.reagent).."\nOptional Honor for shortage: "..s.optionalHonor..
-        "\n"..p.honor.cost.." Honor for settings only. No settings for replacements."..issues(p)
+        "\n"..s.honor.." Honor for settings only. No settings for replacements."..issues(p)
 end
 local function socketLabel(i)
     if i.socketCount and i.socketCount>1 and i.gemCount then
@@ -91,39 +95,52 @@ local function socketText(r)
     local color=r.socket=="gem" and C.good or r.socket=="empty" and C.gold or r.socket=="none" and C.warn or C.dim
     return paint(color,socketLabel(r))..(r.deferred and paint(C.dim," *") or "")
 end
-local function socketTip(r)
-    local lines={A.SlotNames[r.slot].."  /  "..socketLabel(r)}
-    if r.equipped then lines[#lines+1]=r.equipped.name or "Equipped item" end
-    if r.socket=="unknown" then
+local function socketTip(r,i,details)
+    local lines={A.SlotNames[r.slot].."  /  "..socketLabel(details)}
+    if i then lines[#lines+1]=i.name or "Item" end
+    if details.socket=="unknown" then
         lines[#lines+1]="Socket data unavailable. Log in on this character to refresh."
-    elseif r.socketCount then
-        lines[#lines+1]=r.gemCount.." filled   /   "..r.empty.." empty"
-    elseif r.socket=="none" then
-        lines[#lines+1]="No socket on the equipped piece."
-    elseif r.socket=="ineligible" then
+    elseif details.socketCount then
+        lines[#lines+1]=details.gemCount.." filled   /   "..details.empty.." empty"
+    elseif details.socket=="none" then
+        lines[#lines+1]="No socket on this piece."
+    elseif details.socket=="ineligible" then
         lines[#lines+1]="This item cannot use the current PvP setting."
     end
     if not r.settingSlot then
         lines[#lines+1]="Jeweler's Settings apply only to head, wrists and waist."
     elseif r.mode=="ignore" then
         lines[#lines+1]="Excluded from the settings plan."
-    elseif r.deferred then
+    elseif details.socket=="none" and (i~=r.equipped or r.deferred) then
         lines[#lines+1]="Setting deferred until the replacement is equipped."
-    elseif r.socket=="none" then
+    elseif details.socket=="none" then
         lines[#lines+1]="One setting included before subtracting stock."
     end
     return table.concat(lines,"\n")
+end
+local function enchantText(state)
+    if state=="applied" then return paint(C.good,"Enchanted") end
+    if state=="missing" then return paint(C.warn,"Missing") end
+    return paint(C.dim,state=="unknown" and "Unknown" or "-")
+end
+local function enchantTip(slot,i,state)
+    local text=A.SlotNames[slot].."  /  Enchant\n"..(i.name or "Item").."\n"
+    if state=="unknown" then
+        return text..(i.loc=="bank" and "Reopen this character's bank to refresh." or "Log in on this character to refresh.")
+    end
+    local kind=slot==7 and "Leg enhancement" or "Permanent enchant"
+    return text..kind..(state=="applied" and " applied." or " missing.")
 end
 local function itemName(i)
     if not i then return paint(C.dim,"-") end
     local color=({conquest="c7afff",tier="c7afff",craft=C.aqua,bloody="ff988e",honor="7dbfff",unknown=C.warn})[i.kind] or C.dim
     return A.Icon(i.icon)..paint(color,i.name or ("Item "..(i.id or "?")))
 end
-local function itemLevels(i,narrow,same)
+local function itemLevels(i,narrow)
     if not i then return paint(C.dim,"-") end
-    local actual=paint((same or not i.ilvl) and C.dim or C.text,i.ilvl or "?")
+    local actual=paint(i.ilvl and C.text or C.dim,i.ilvl or "?")
     if narrow then return actual end
-    return actual..paint(C.dim," / ")..paint((same or not i.pvpLevel) and C.dim or C.aqua,i.pvpLevel or "-")
+    return actual..paint(C.dim," / ")..paint(i.pvpLevel and C.aqua or C.dim,i.pvpLevel or "-")
 end
 local function itemTip(c,i)
     if not i then return "No piece recorded" end
@@ -137,7 +154,6 @@ local function itemTip(c,i)
     if i.source then t[#t+1]=i.source end
     if i.unique then t[#t+1]="Unique group "..i.unique.."   limit "..(i.uniqueLimit or 1) end
     if i.socket then t[#t+1]="Socket: "..socketLabel(i) end
-    if i.kind=="honor" or i.kind=="bloody" or i.kind=="old" then t[#t+1]="Temporary for Auto targets." end
     if i.kind=="unknown" then t[#t+1]="Automatic detection could not confirm the item type." end
     return table.concat(t,"\n")
 end
@@ -171,24 +187,25 @@ local function slotTip(r)
     return paint("ffda65","Missing "..table.concat(missing,", ")..".")
 end
 local function rowTip(c,r)
-    local t={A.SlotNames[r.slot].."  /  "..modes[r.mode],slotTip(r),modeHelp[r.mode]}
-    if r.choice.pin then t[#t+1]="Pinned: "..r.choice.pin end
-    if r.choice.replace then t[#t+1]="Require a replacement for existing candidates." end
+    local t={A.SlotNames[r.slot].."  /  "..modes[r.target],slotTip(r),modeHelp[r.target]}
+    if r.choice.pin then t[#t+1]="Pinned: "..(r.done and itemName(r.best) or "Item unavailable") end
+    if r.choice.replace and r.target~="replacement" then t[#t+1]="Current candidates excluded." end
     if r.weapon then t[#t+1]=weaponNames[r.targetID and "dualTwo" or r.weapon] end
     if r.slot==13 or r.slot==14 then
         t[#t+1]="Default price: "..(r.slot==13 and "Medallion" or "Insignia")..". Override for a different trinket."
     end
     if r.price then t[#t+1]="Gross: "..r.price..unit[r.cost]..(r.choice.cost and " (manual)" or "") end
     if r.credit then t[#t+1]=r.tokens.." weapon token(s) cover "..r.credit.." CQ" end
-    if r.mode=="craft" then
+    if r.target=="craft" then
         t[#t+1]="Extra materials (representative recipe):"
         t[#t+1]=A.CraftMaterials(c.class,r.slot,r.weapon)
         t[#t+1]="Check recipe, optional reagents and commission separately."
     end
-    if r.deferred then t[#t+1]="Setting deferred until replacement is equipped." end
+    if r.deferred and r.socket=="none" then t[#t+1]="Setting deferred until replacement is equipped." end
     if r.issue then t[#t+1]=paint(C.warn,r.issue) end
     if r.owned then t[#t+1]="Counted in ownership: "..itemName(r.owned) end
-    t[#t+1]="Click to edit target, replacement rule or cost."
+    t[#t+1]="Click the slot or target to choose. Right-click either to reset."
+    if r.mode~="keep" and r.mode~="ignore" then t[#t+1]="Click Cost to adjust the price." end
     return table.concat(t,"\n")
 end
 
@@ -196,68 +213,73 @@ local function commit(c,slot,choice)
     A.Choices(c)[slot]=choice
     A.Invalidate(c)
 end
-local function pinOption(c,r,i,label)
-    if r.choice.pin==i.uid then
-        return {"Unpin and return to Auto",function() commit(c,r.slot,nil) end,
-            "Resume automatic planning for "..A.SlotNames[r.slot]..".","active"}
-    end
-    return {label,function() commit(c,r.slot,{mode="keep",pin=i.uid}) end,
-        itemTip(c,i).."\nKeep this exact piece for "..A.SlotNames[r.slot].."."}
-end
-local function pinMenu(c,r,i,b)
-    UI:Menu(i.name or A.SlotNames[r.slot],{pinOption(c,r,i,"Pin this piece and keep it")},b)
-end
-local function edit(c,r,b)
-    local slot=r.slot
+local function pinMenu(c,r,shown,b)
     local entries={}
-    local function change(field,value)
-        return function()
-            local choice=A.Copy(r.choice)
-            choice[field]=value
-            commit(c,slot,choice)
+    local function add(i,label)
+        if r.choice.pin==i.uid then
+            entries[#entries+1]={"Unpin and reset target",function() commit(c,r.slot,nil) end,
+                "Restore the default target for "..A.SlotNames[r.slot]..".","active"}
+        else
+            entries[#entries+1]={label,function() commit(c,r.slot,{mode="keep",pin=i.uid}) end,
+                itemTip(c,i).."\nKeep this exact piece for "..A.SlotNames[r.slot].."."}
         end
     end
-    for _,mode in ipairs({"auto","keep","conquest","craft","bloody","ignore"}) do
-        entries[#entries+1]={A.Checked(r.mode==mode and not r.choice.pin)..modes[mode]..(mode=="auto" and "  /  reset slot" or ""),
-            function()
-                local choice
-                if mode~="auto" then
-                    choice={mode=mode}
-                    if mode~="ignore" and mode~="keep" then
-                        choice.weapon,choice.replace=r.choice.weapon,r.choice.replace
-                        if mode==r.mode then choice.cost=r.choice.cost end
-                    end
-                end
-                commit(c,slot,choice)
-            end,modeHelp[mode]}
-    end
-    if r.mode~="ignore" and r.mode~="keep" then
-        local excluded={}
-        for _,i in ipairs(r.candidates) do excluded[i.uid]=true end
-        if r.choice.replace or next(excluded) then
-            local replace
-            if not r.choice.replace then replace=excluded end
-            entries[#entries+1]={A.Checked(r.choice.replace).."Require a new piece",change("replace",replace),
-                "Exclude current candidates\nOnly a different item instance can satisfy this target. Toggle again to undo.","edit"}
-        end
-        local label=r.mode=="craft" and "Heraldry units" or r.mode=="bloody" and "Bloody Tokens" or "Conquest"
-        entries[#entries+1]={"Override cost  /  "..label,function()
-            UI:Menu(A.SlotNames[slot].."  /  "..label,{},nil,{value=r.choice.cost,save=function(n) change("cost",n)() end})
-        end,"Enter units per piece. Leave blank for the seasonal price.","edit"}
-        if slot==16 and r.weapon~="two" then
-            for _,weapon in ipairs({"one","caster"}) do
-                entries[#entries+1]={A.Checked(r.weapon==weapon)..weaponNames[weapon],change("weapon",weapon)}
-            end
-        elseif slot>=16 and A.GetPlan(c).setup=="titan" and r.mode~="craft" and r.mode~="bloody" then
-            entries[#entries+1]={A.Checked(r.choice.weapon=="dualTwo").."Fury Battleaxe",change("weapon",
-                r.choice.weapon~="dualTwo" and "dualTwo" or nil),
-                "Fury Battleaxe\nUse one token for this specific Conquest model. Other two-handers use the standard cost."}
-        end
-    end
+    if shown then add(shown,"Pin this piece and keep it") end
     for _,i in ipairs(r.candidates) do
-        entries[#entries+1]=pinOption(c,r,i,"Pin   "..zone[i.loc].."   "..itemName(i))
+        if i~=shown then add(i,"Pin   "..zone[i.loc].."   "..itemName(i)) end
     end
-    UI:Menu(A.SlotNames[slot].."  /  Target",entries,b)
+    UI:Menu(A.SlotNames[r.slot].."  /  Items",entries,b)
+end
+
+local function editTarget(c,r,b)
+    local entries={}
+    for _,target in ipairs(targets) do
+        local function selectTarget()
+            local mode=target=="replacement" and "conquest" or target
+            local choice={mode=mode}
+            if mode~="keep" then
+                if r.choice.weapon~="dualTwo" or mode=="conquest" then choice.weapon=r.choice.weapon end
+                if mode==r.mode or (mode=="conquest" and r.mode=="auto") then choice.cost=r.choice.cost end
+            end
+            if target=="replacement" then
+                -- Snapshot instance IDs, so a new copy of the same item still counts.
+                choice.replace={}
+                for _,i in ipairs(r.candidates) do choice.replace[i.uid]=true end
+            end
+            commit(c,r.slot,choice)
+        end
+        entries[#entries+1]={A.Checked(r.target==target)..modes[target],selectTarget,modeHelp[target]}
+    end
+    UI:Menu(A.SlotNames[r.slot].."  /  Target",entries,b)
+end
+
+local function editCost(c,r,b)
+    local slot=r.slot
+    local function change(field,value)
+        local choice=A.Copy(r.choice)
+        -- A price entered in Heraldry must stay in Heraldry if the craft
+        -- leaves the inventory. Legacy implicit overrides were priced in CQ.
+        if field=="cost" and value and r.mode=="auto" then choice.mode=r.target end
+        choice[field]=value
+        commit(c,slot,choice)
+    end
+    local label=r.target=="craft" and "Heraldry units" or r.target=="replacement" and "Conquest" or modes[r.target]
+    local function override()
+        local value=r.choice.cost
+        if r.mode=="auto" and r.target=="craft" then value=nil end
+        UI:Menu(A.SlotNames[slot].."  /  "..label,{},b,{value=value,save=function(n) change("cost",n) end})
+    end
+    local entries={{"Override cost  /  "..label,override,"Enter units per piece. Leave blank for the seasonal price.","edit"}}
+    if slot==16 and r.weapon~="two" then
+        for _,weapon in ipairs({"one","caster"}) do
+            entries[#entries+1]={A.Checked(r.weapon==weapon)..weaponNames[weapon],function() change("weapon",weapon) end}
+        end
+    elseif slot>=16 and A.GetPlan(c).setup=="titan" and (r.target=="conquest" or r.target=="replacement") then
+        entries[#entries+1]={A.Checked(r.choice.weapon=="dualTwo").."Fury Battleaxe",function()
+            change("weapon",r.choice.weapon~="dualTwo" and "dualTwo" or nil)
+        end,"Fury Battleaxe\nUse one token for this specific Conquest model. Other two-handers use the standard cost."}
+    end
+    if #entries==1 then override() else UI:Menu(A.SlotNames[slot].."  /  Cost",entries,b) end
 end
 local function setup(c,b)
     local choices=A.Choices(c)
@@ -313,59 +335,84 @@ function UI:Gear(c)
         self:Cell(11+(i+2)*w,75,w,28,label.." "..A.Net(p[key]),"head",nil,
             function() return A.WalletTip(title,p,key) end)
     end
-    local summary="Armour "..s.socketed.."/"..s.settingSlots.." socketed   ·   "..s.missing.." missing   ·   "..s.owned.." held   ·   "..
+    local best=A.db.prefs.gearView=="best"
+    local summary=(best and "Equipped    " or "").."Armour "..s.socketed.."/"..s.settingSlots.." socketed   ·   "..s.missing.." missing   ·   "..s.owned.." held   ·   "..
         paint(C.gold,s.buy.." to buy"..(s.partial and "?" or ""))..
         (narrow and "" or "   ·   "..s.deferred.." deferred").."     |     "..gemSummary(s).."   ·   "..
         paint(s.empty>0 and C.gold or C.dim,s.empty.." empty")
     self:Cell(11,104,space,24,A.Icon(A.SettingIcon())..summary,"odd",nil,function() return A.SocketTip(p) end,nil,"GameFontHighlightSmall")
-    -- Reserve numeric columns even when a long item name is clipped.
-    local levelWidth=narrow and 41 or 84
-    local slotWidth,targetWidth,costWidth,socketWidth=86,94,107,96
-    if narrow then slotWidth,targetWidth,costWidth,socketWidth=73,78,90,85 end
-    local itemWidth=(space-slotWidth-targetWidth-costWidth-socketWidth)/2-levelWidth
-    local levelHead=narrow and "iLvl" or "iLvl / PvP"
-    local widths={slotWidth,itemWidth,levelWidth,itemWidth,levelWidth,targetWidth,costWidth,socketWidth}
-    local x=11
-    for i,label in ipairs({"Slot","Equipped",levelHead,"Best owned",levelHead,"Target","Missing","Socket"}) do
-        local level=i==3 or i==5
-        local tip=i==1 and slotLegend or level and "Item level\nCurrent level of this piece. PvP shows its verified seasonal scaling level when known.\nHover over an item for both values." or nil
-        self:Cell(x,131,widths[i],23,paint(C.gold,label),"head",nil,tip,
-            (i==1 or i==2 or i==4) and "LEFT" or "CENTER","GameFontHighlightSmall")
-        x=x+widths[i]
+    local slotWidth,levelWidth,targetWidth,costWidth,enchantWidth,socketWidth=86,84,150,107,94,102
+    if narrow then slotWidth,levelWidth,targetWidth,costWidth,enchantWidth,socketWidth=73,41,122,85,74,85 end
+    local wearingWidth=best and (narrow and 68 or 86) or 0
+    local itemWidth=space-slotWidth-levelWidth-wearingWidth-targetWidth-costWidth-enchantWidth-socketWidth
+    local columns,x={},11
+    local function column(key,title,width,tip,align)
+        columns[key]={x=x,width=width,align=align}
+        self:Cell(x,131,width,23,paint(C.gold,title),"head",nil,tip,align,"GameFontHighlightSmall")
+        x=x+width
     end
+    column("slot","Slot",slotWidth,slotLegend,"LEFT")
+    column("item",best and "Best owned" or "Equipped",itemWidth,
+        best and "Best owned\nBest match for the target across equipment, bags and the last bank scan."
+            or "Equipped\nThe item worn in this slot at the last scan.","LEFT")
+    if best then
+        column("wearing","Equipped",wearingWidth,"Equipped\nIs the displayed item currently worn?")
+    end
+    column("level",narrow and "iLvl" or "iLvl / PvP",levelWidth,
+        "Item level\nCurrent level of the displayed item and its verified PvP scaling level, when known.")
+    column("target","Target",targetWidth,"Target\nClick to choose a target. Right-click to restore the default.")
+    column("cost","Cost",costWidth,"Cost\nPrice before shared credits and balances. Click to override.")
+    column("enchant","Enchant",enchantWidth,
+        "Enchant\nPermanent enhancements on the displayed item, including leg kits, spellthread and runeforges.")
+    column("socket","Socket",socketWidth,"Socket\nGems and sockets on the displayed item. Totals above always use equipped gear.")
+
     local first,last=self:Range(p.slots,math.floor((self.h-191)/23))
     for index=first,last do
         local slot=A.Slots[index]
         local r=p.rows[slot]
         local y=155+(index-first)*23
         local style=index%2==1 and "odd" or "even"
-        local function open(_,b) edit(c,r,b) end
-        local function tooltip() return rowTip(c,r) end
-        x=11
-        self:Cell(x,y,slotWidth,23,A.SlotNames[slot],slotStyle[r.slotStatus] or style,open,tooltip,"LEFT","GameFontHighlightSmall")
-        x=x+slotWidth
-        for j=2,3 do
-            local i
-            if j==2 then i=r.equipped else i=r.best end
-            local name=itemName(i)
-            if j==3 and i then
-                if i==r.equipped then name=paint(C.dim,"Equipped")
-                else name=zone[i.loc].."  "..name end
-            end
-            local function details() return itemTip(c,i) end
-            self:Cell(x,y,itemWidth,23,name,style,i and function(_,b) pinMenu(c,r,i,b) end or nil,
-                i and function() return details().."\nClick to manage this pin." end or nil,"LEFT",
-                narrow and "GameFontHighlightSmall" or "GameFontHighlight")
-            self:Cell(x+itemWidth,y,levelWidth,23,itemLevels(i,narrow,j==3 and i==r.equipped),style,
-                nil,i and details or nil,nil,"GameFontHighlightSmall")
-            x=x+itemWidth+levelWidth
+        local function cell(key,text,click,tip,fill,font)
+            local col=columns[key]
+            self:Cell(col.x,y,col.width,23,text,fill or style,click,tip,col.align,font or "GameFontHighlightSmall")
         end
-        local target=r.choice.pin and "Pinned" or modes[r.mode]..(r.choice.replace and " *" or "")
-        self:Cell(x,y,targetWidth,23,paint(C.aqua,target),style,open,tooltip)
-        self:Cell(x+targetWidth,y,costWidth,23,rowCost(r),style,open,tooltip,nil,"GameFontHighlightSmall")
-        self:Cell(x+targetWidth+costWidth,y,socketWidth,23,socketText(r),style,
-            nil,r.socket and function() return socketTip(r) end or nil,nil,"GameFontHighlightSmall")
+        local function open(mouse,b)
+            if mouse=="RightButton" then
+                self:CloseMenu()
+                commit(c,slot,nil)
+                self:Draw()
+            else
+                editTarget(c,r,b)
+            end
+        end
+        local function tooltip() return rowTip(c,r) end
+        local i,details=r.equipped,r
+        if best then i,details=r.best,r.bestDetails or r end
+        local function info() return itemTip(c,i) end
+        local function items() return info().."\nClick to manage pins for this slot." end
+        local function pins(_,b) pinMenu(c,r,i,b) end
+        local canPin=i or #r.candidates>0
+        cell("slot",A.SlotNames[slot],open,tooltip,slotStyle[r.slotStatus])
+        cell("item",itemName(i),canPin and pins or nil,canPin and items or nil,nil,
+            not narrow and "GameFontHighlight" or nil)
+        if best then
+            local worn=i and i.loc=="equip"
+            local status=worn and paint(C.good,"Yes") or i and paint(C.warn,"No") or paint(C.dim,"-")
+            local function location()
+                if worn then return "Equipped in "..A.SlotNames[i.slot].."\n"..info() end
+                return info()
+            end
+            cell("wearing",status,nil,i and location or nil)
+        end
+        cell("level",itemLevels(i,narrow),nil,i and info or nil)
+        cell("target",paint(C.aqua,modes[r.target]),open,tooltip,nil,not narrow and "GameFontHighlight" or nil)
+        local function cost(_,b) editCost(c,r,b) end
+        cell("cost",rowCost(r),r.mode~="keep" and r.mode~="ignore" and cost or nil,tooltip)
+        cell("enchant",enchantText(details.enchant),nil,
+            details.enchant and function() return enchantTip(slot,i,details.enchant) end or nil)
+        cell("socket",socketText(details),nil,
+            details.socket and function() return socketTip(r,i,details) end or nil)
     end
-    self:Footer(first.."-"..last.." / "..p.slots.."   ·   Click target to edit   ·   Click item to pin   ·   Hover totals for shopping lists",
-        "Gear plan\n* Target requires a new piece. * Socket deferred.\nReady means owned, including pieces in bags or cached bank.\nGross slot costs precede shared credits and balances.")
+    self:Footer(first.."-"..last.." / "..p.slots.."   ·   Click target to edit   ·   Right-click to reset   ·   Click item to pin   ·   Click cost to adjust",
+        "Gear plan\nSlot colours and totals use equipped gear. Enchant and Socket describe the displayed item.\nReady means owned, including bags and cached bank. * Socket deferred.\nPrices precede shared credits and balances.")
 end

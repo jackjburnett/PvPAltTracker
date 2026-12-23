@@ -4,6 +4,7 @@ assert(loadfile("src/Planner.lua"))("PvPAltTracker", A)
 A.Season = {
     conquest = {[1]=875, [6]=700, [9]=500, [11]=525, [12]=525, [13]=525, [14]=525,
         two=1800, one=900, caster=1250, shield=550, off=600, dualTwo=1800},
+    honor = {[6]=650, [11]=500, [12]=500, two=1700},
     bloody = {[6]=700, [8]=700, two=1200},
     craft = {[1]=5, [6]=4, [9]=3, two=10, one=5},
     token = {two=2, one=1, caster=1, shield=1, dualTwo=1}, heraldry=175, dualTwoID=88,
@@ -68,6 +69,8 @@ c.choices[12] = {mode="keep", pin="A"}
 p = A.Plan(c)
 eq(p.rows[12].best.uid, "A", "pin overrides automatic first match")
 eq(p.rows[11].best.uid, "D", "alternative family")
+eq(p.rows[12].target, "keep", "pin reports Keep")
+eq(p.rows[11].target, "craft", "default follows chosen craft in the bank")
 eq(p.bank, 1, "personal bank")
 eq(p.finished, 3, "full target set")
 c.choices[12].pin = "sold"
@@ -101,11 +104,13 @@ p = A.Plan(c)
 eq(p.rows[16].best, made, "new craft found")
 eq(p.rows[16].owned, weapon, "separate equipment count")
 eq(p.rows[16].slotStatus, "wrong", "craft still in bags")
+eq(p.rows[16].target, "craft", "explicit craft target survives an equipped Conquest piece")
 eq(c.choices[16].mode, "craft", "target preserved")
 eq(p.conquest.net, 0, "surplus clamped")
 c.choices[16] = {mode="conquest", replace={equipped=true}}
 p = A.Plan(c)
 eq(p.finished, 0, "old purchase explicitly excluded")
+eq(p.rows[16].target, "replacement", "Conquest replacement is a distinct target")
 eq(p.tokens.used, 2, "two-hand redemption")
 eq(p.rows[16].credit, 1800, "weapon-only credit")
 eq(p.rows[16].slotStatus, "wrong", "explicit replacement overrides equipped match")
@@ -115,7 +120,10 @@ eq(p.tokens.used, 0, "no partial redemption")
 eq(p.tokens.buy, 1, "one more token required")
 eq(p.conquest.cost, 1800, "insufficient tokens give no discount")
 add(c, "replacement", "INVTYPE_2HWEAPON", "conquest")
-eq(A.Plan(c).finished, 1, "new qualifying weapon recognized")
+p = A.Plan(c)
+eq(p.finished, 1, "new qualifying weapon recognized")
+eq(p.rows[16].best.uid, "replacement", "only a fresh Conquest piece qualifies")
+eq(p.conquest.cost, 0, "no replacement budget after purchase")
 
 c = character(16,17)
 c.choices[16], c.stock.token = {mode="conquest", cost=800}, 2
@@ -168,6 +176,7 @@ c.choices[8] = {mode="bloody"}
 c.currency.bt.amount = 250
 p = A.Plan(c)
 eq(p.bloody.net, 450, "Bloody Tokens deficit")
+eq(p.rows[8].target, "bloody", "explicit Bloody Tokens target")
 eq(p.conquest.gross, 0, "no Conquest charged")
 local boots = add(c, "boots", "INVTYPE_FEET", "bloody", 8)
 p = A.Plan(c)
@@ -181,6 +190,7 @@ eq(A.Plan(c).rows[8].slotStatus, "complete", "explicit Bloody Token target and e
 c.choices[8] = nil
 p = A.Plan(c)
 eq(p.finished, 0, "temporary in Auto")
+eq(p.rows[8].target, "conquest", "temporary gear defaults to Conquest")
 eq(p.rows[8].slotStatus, "wrong", "enchanted temporary item in Auto")
 eq(p.conquest.partial, true, "missing price flags currency")
 eq(p.partial, true, "missing price flags total")
@@ -195,6 +205,40 @@ eq(p.owned, 0, "ignore saved type edits from older versions")
 eq(p.conquest.cost, 600, "automatic type preserves target price")
 eq(boots.kind, "bloody", "snapshot not mutated")
 
+-- Honor gear and Jeweler's Settings share one wallet. Use distinct synthetic
+-- prices so a lookup in the Conquest table cannot accidentally pass.
+c = character(6,11,16)
+c.choices.setup = "twohand"
+for _, slot in ipairs({6,11,16}) do c.choices[slot] = {mode="honor"} end
+c.stock.token, c.stock.heraldry, c.currency.honor.amount = 2, 10, 1300
+add(c, "belt", "INVTYPE_WAIST", "honor", 6, "none")
+p = A.Plan(c)
+eq(p.rows[6].target, "honor", "owned Honor target")
+eq(p.rows[6].done, true, "equipped Honor item satisfies target")
+eq(p.rows[11].cost, "honor", "missing ring charged to Honor")
+eq(p.rows[16].price, 1700, "Honor weapon price")
+eq(p.sockets.honor, 5000, "setting subtotal excludes gear")
+eq(p.honor.gross, 5000+500+1700, "Honor gear and setting costs accumulate")
+eq(p.honor.net, 5900, "Honor balance applied once")
+eq(p.conquest.gross, 0, "Honor gear never charged to Conquest")
+eq(p.heraldry.need, 0, "no Heraldry spent on Honor")
+eq(p.tokens.need, 0, "no weapon tokens spent on Honor")
+c.choices[16].cost, c.stock.setting = 1490, 1
+p = A.Plan(c)
+eq(p.sockets.honor, 0, "held setting removes only setting spend")
+eq(p.honor.gross, 1990, "Honor override and ring cost")
+eq(p.honor.net, 690, "balance still applies after override")
+add(c, "owned ring", "INVTYPE_FINGER", "honor")
+add(c, "owned weapon", "INVTYPE_2HWEAPON", "honor", 16)
+p = A.Plan(c)
+eq(p.finished, 3, "Honor purchases in bags and equipped are complete")
+eq(p.honor.gross, 0, "owned gear cancels even an overridden price")
+eq(p.owned, 0, "Honor gear excluded from Conquest ownership")
+c.choices[5] = {mode="honor"} -- no chest price in this fixture
+p = A.Plan(c)
+eq(p.honor.partial, true, "unpriced Honor gear marks its wallet partial")
+eq(p.sockets.partial, false, "unpriced Honor gear does not affect known socket count")
+
 c = character(1,9,6)
 add(c, "helm", "INVTYPE_HEAD", "tier", 1, "gem")
 add(c, "wrist", "INVTYPE_WRIST", "craft", 9, "empty")
@@ -206,6 +250,11 @@ eq(p.sockets.empty, 1, "empty needs a gem")
 eq(p.sockets.missing, 1, "belt eligible")
 eq(p.sockets.owned, 1, "usable settings")
 eq(p.sockets.buy, 0, "stock covers")
+eq(p.rows[1].target, "conquest", "PvP tier defaults to Conquest")
+eq(p.rows[9].target, "craft", "equipped craft defaults to Crafted")
+eq(p.rows[6].target, "conquest", "vendor item defaults to Conquest")
+c.choices[1] = {mode="conquest"}
+eq(A.Plan(c).rows[1].done, true, "PvP tier satisfies explicit Conquest")
 c.stock.setting = 0
 c.choices[6] = {mode="conquest", replace={belt=true}}
 p = A.Plan(c)
@@ -320,8 +369,8 @@ eq(A.Plan(c).finished, 3, "alternative releases restricted slot")
 -- Unique groups can span armor, rings and trinkets. This catches a greedy
 -- solution that fills the first target but leaves a later one impossible.
 local slots = {11,12,13,14,15}
-local kinds = {"conquest","tier","craft","bloody"}
-local modes = {"conquest","auto","bloody","craft"}
+local kinds = {"conquest","tier","craft","bloody","honor"}
+local modes = {"conquest","auto","bloody","craft","honor"}
 local locations = {"INVTYPE_FINGER","INVTYPE_TRINKET","INVTYPE_CLOAK"}
 local function exhaustive(snapshot, ownership)
     local used, count = {}, {}
@@ -330,7 +379,8 @@ local function exhaustive(snapshot, ownership)
         local mode = ownership and "auto" or snapshot.choices[slots[i]].mode
         local maximum = visit(i+1)
         for _, item in ipairs(snapshot.items) do
-            local eligible = mode == item.kind or (mode == "auto" and item.kind ~= "bloody")
+            local eligible = mode == item.kind or (mode == "conquest" and item.kind == "tier")
+                or (mode == "auto" and (item.kind == "conquest" or item.kind == "tier" or item.kind == "craft"))
             local group = item.unique
             if eligible and item.equipLoc == locations[math.ceil(i/2)] and not used[item]
                 and (not group or (count[group] or 0) < item.uniqueLimit) then
