@@ -497,9 +497,17 @@ end
 
 function UI:Switch(view,guid)
     self:CloseMenu()
-    if view~="Gear" then self.lastView=view end
+    if view~="Gear" then
+        self.lastView=view
+    elseif guid then
+        self.guid=guid
+    elseif not A.db.demo and A.db.chars[A.current] then
+        self.guid=A.current
+    elseif not A.db.chars[self.guid] then
+        local row=A.Roster(A.db)[1]
+        self.guid=row and row.c.guid
+    end
     self.view,self.offset,self.page=view,0,1
-    self.guid=guid or self.guid
     self:Draw()
 end
 function UI:Scroll(d)
@@ -566,13 +574,7 @@ function UI:Draw()
     local start=showLogo and 151 or 11
     for i,v in ipairs({"Overview","Activities","Gear"}) do
         local width=compact and ({74,74,48})[i] or 85
-        self:Control(start,9,width,29,v,self.view==v,function()
-            if v=="Gear" and not db.chars[self.guid] then
-                local row=A.Roster(db)[1]
-                if row then self.guid=row.c.guid end
-            end
-            self:Switch(v)
-        end,nil,true)
+        self:Control(start,9,width,29,v,self.view==v,function() self:Switch(v) end,nil,true)
         start=start+width+1
     end
     if activities then

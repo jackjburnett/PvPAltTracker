@@ -209,15 +209,24 @@ local function makeGear(parent)
     help:SetWidth(420)
     help:SetJustifyH("LEFT")
 
-    local column=shownColumns(parent,"gear",152)
+    local honorFirst=checkbox(parent,"honorFirst","Target Honor gear before Conquest",
+        "Start with Honor in slots where you own no current-season PvP gear. The tracker checks equipped gear, bags and the last bank scan. Manual targets take priority. Conq Needed includes later upgrades.",
+        16,132,420)
+    honorFirst:SetScript("OnClick",function(self)
+        A.db.prefs.honorFirst=not not self:GetChecked()
+        changed()
+    end)
+    refreshers[#refreshers+1]=function() honorFirst:SetChecked(A.db.prefs.honorFirst) end
+
+    local column=shownColumns(parent,"gear",176)
     for n,col in ipairs(A.GearColumns) do
         local x=n%2==1 and 16 or 232
-        local b=column(col.id,col.label,col.title,x,193+math.floor((n-1)/2)*29)
+        local b=column(col.id,col.label,col.title,x,217+math.floor((n-1)/2)*29)
         if col.id=="g_wearing" then
             refreshers[#refreshers+1]=function() b:SetEnabled(A.db.prefs.gearView=="best") end
         end
     end
-    label(parent,"Equipped status is available in the Best owned view.",16,324,"GameFontHighlightSmall")
+    label(parent,"Equipped status is available in the Best owned view.",16,348,"GameFontHighlightSmall")
 end
 function A.RegisterOptions()
     panel=CreateFrame("Frame",nil,UIParent)

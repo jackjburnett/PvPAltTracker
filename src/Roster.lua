@@ -63,7 +63,8 @@ function A.Database(db)
     if f.sort=="settings" then f.sort,f.desc="name",false end
     if f.sort=="age" then f.sort="ilvl" end
     f.questTab = f.questTab=="Weeklies" and "Weeklies" or "Dailies"
-    f.gearView = f.gearView=="best" and "best" or "equipped"
+    f.gearView = f.gearView=="equipped" and "equipped" or "best"
+    f.honorFirst = f.honorFirst ~= false
     f.sort = f.sort or "name"
     return db
 end
@@ -112,8 +113,13 @@ end
 local plans = setmetatable({}, {__mode="k"})
 function A.Invalidate(c) plans[c] = nil end
 function A.GetPlan(c)
-    if not plans[c] then plans[c] = A.Plan(c, A.Choices(c), A.db.prices or A.Season) end
-    return plans[c]
+    local honorFirst = A.db.prefs.honorFirst ~= false
+    local plan = plans[c]
+    if not plan or plan.honorFirst ~= honorFirst then
+        plan = A.Plan(c, A.Choices(c), A.db.prices or A.Season, honorFirst)
+        plans[c] = plan
+    end
+    return plan
 end
 
 function A.InRotation(def,v)

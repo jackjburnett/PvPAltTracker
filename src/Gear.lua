@@ -16,7 +16,7 @@ local modeHelp={
 }
 local setupNames={auto="Auto",dual="Dual wield",twohand="Two-hand",shield="Shield",offhand="Held off-hand",titan="Dual 2H"}
 local weaponNames={one="One-hand",caster="Caster main hand",two="Two-hand",off="Held off-hand",shield="Shield",dualTwo="Fury Battleaxe"}
-local socketNames={none="Missing",noSocket="No socket",empty="Empty",gem="Gemmed",ineligible="Ineligible",absent="No item",unknown="Unknown"}
+local socketNames={none="Missing",noSocket="No socket",empty="Unsocketed",gem="Gemmed",ineligible="Ineligible",absent="No item",unknown="Unknown"}
 local unit={conquest=" CQ",bloody=" BT",craft=" Heraldry",honor=" Honor"}
 local zone={equip="Equipped",bag="Bags",bank="Bank"}
 local function issues(p)
@@ -43,7 +43,9 @@ function A.WalletTip(title,p,k)
     local t={title.."  /  shopping list"}
     for _,slot in ipairs(A.Slots) do
         local r=p.rows[slot]
-        if r.cost==k or (k=="conquest" and r.cost=="craft") then
+        if r.upgrade and k==r.upgrade.cost then
+            t[#t+1]=A.SlotNames[slot].."   "..(r.upgrade.price or "?")..unit[k].."   after Honor"
+        elseif r.cost==k or (k=="conquest" and r.cost=="craft") then
             t[#t+1]=A.SlotNames[slot].."   "..(r.price or "?")..unit[r.cost]..(r.credit and "   covered by token" or "")
         end
     end
@@ -60,6 +62,9 @@ function A.WalletTip(title,p,k)
     t[#t+1]="Balance "..(w.unknown and "?" or w.balance).."   /   Earn "..A.Net(w)
     return table.concat(t,"\n")..issues(p)
 end
+local function gemsNeeded(n)
+    return n..(n==1 and " gem needed" or " gems needed")
+end
 local function gemSummary(s)
     if s.gems+s.empty==0 then return s.gemUnknown>0 and "Gems unknown" or "No sockets" end
     local text=s.gems.."/"..(s.gems+s.empty).." gems"
@@ -68,11 +73,11 @@ local function gemSummary(s)
 end
 function A.SocketTip(p)
     local s=p.sockets
-    local lines={"Equipped gear  /  "..gemSummary(s),s.empty.." empty sockets"}
+    local lines={"Equipped gear  /  "..gemSummary(s),gemsNeeded(s.empty)}
     for _,slot in ipairs(A.Slots) do
         local r=p.rows[slot]
         if r.empty and r.empty>0 then
-            lines[#lines+1]=A.SlotNames[slot].."   "..r.empty.." empty"
+            lines[#lines+1]=A.SlotNames[slot].."   "..gemsNeeded(r.empty)
         elseif r.socket=="unknown" then
             lines[#lines+1]=A.SlotNames[slot].."   Unknown"
         end
@@ -86,14 +91,17 @@ function A.SocketTip(p)
         "\n"..s.honor.." Honor for settings only. No settings for replacements."..issues(p)
 end
 local function socketLabel(i)
-    if i.socketCount and i.socketCount>1 and i.gemCount then
+    if i.socketCount and i.socketCount>1 and (i.gemCount or 0)>0 then
         return i.gemCount.."/"..i.socketCount.." gemmed"
     end
     return socketNames[i.socket] or "-"
 end
+-- Status fills supply white text. Keep unverified and ineligible items neutral.
+local socketStyle={none="statusRed",empty="statusYellow"}
 local function socketText(r)
-    local color=r.socket=="gem" and C.good or r.socket=="empty" and C.gold or r.socket=="none" and C.warn or C.dim
-    return paint(color,socketLabel(r))..(r.deferred and paint(C.dim," *") or "")
+    local label=socketLabel(r)..(r.deferred and " *" or "")
+    if socketStyle[r.socket] then return label end
+    return paint(r.socket=="gem" and C.good or C.dim,label)
 end
 local function socketTip(r,i,details)
     local lines={A.SlotNames[r.slot].."  /  "..socketLabel(details)}
@@ -101,7 +109,7 @@ local function socketTip(r,i,details)
     if details.socket=="unknown" then
         lines[#lines+1]="Socket data unavailable. Log in on this character to refresh."
     elseif details.socketCount then
-        lines[#lines+1]=details.gemCount.." filled   /   "..details.empty.." empty"
+        lines[#lines+1]=details.gemCount.." filled   /   "..gemsNeeded(details.empty)
     elseif details.socket=="none" then
         lines[#lines+1]="No socket on this piece."
     elseif details.socket=="ineligible" then
@@ -120,7 +128,7 @@ local function socketTip(r,i,details)
 end
 local function enchantText(state)
     if state=="applied" then return paint(C.good,"Enchanted") end
-    if state=="missing" then return paint(C.warn,"Missing") end
+    if state=="missing" then return "Missing" end
     return paint(C.dim,state=="unknown" and "Unknown" or "-")
 end
 local function enchantTip(slot,i,state)
@@ -188,13 +196,18 @@ local function slotTip(r)
 end
 local function rowTip(c,r,columns)
     local t={A.SlotNames[r.slot].."  /  "..modes[r.target],slotTip(r),modeHelp[r.target]}
+    if r.upgrade then
+        t[#t+1]="Once you own Honor gear, this slot switches to Conquest."
+        t[#t+1]="Conq Needed already includes the upgrade ("..(r.upgrade.price or "?").." CQ)."
+    end
     if r.choice.pin then t[#t+1]="Pinned: "..(r.done and itemName(r.best) or "Item unavailable") end
     if r.choice.replace and r.target~="replacement" then t[#t+1]="Current candidates excluded." end
     if r.weapon then t[#t+1]=weaponNames[r.targetID and "dualTwo" or r.weapon] end
     if r.slot==13 or r.slot==14 then
         t[#t+1]="Default price: "..(r.slot==13 and "Medallion" or "Insignia")..". Override for a different trinket."
     end
-    if r.price then t[#t+1]="Gross: "..r.price..unit[r.cost]..(r.choice.cost and " (manual)" or "") end
+    local manual=r.upgrade and r.choice.honorCost or r.choice.cost
+    if r.price then t[#t+1]="Gross: "..r.price..unit[r.cost]..(manual and " (manual)" or "") end
     if r.credit then t[#t+1]=r.tokens.." weapon token(s) cover "..r.credit.." CQ" end
     if r.target=="craft" then
         t[#t+1]="Extra materials (representative recipe):"
@@ -204,7 +217,7 @@ local function rowTip(c,r,columns)
     if r.deferred and r.socket=="none" then t[#t+1]="Setting deferred until replacement is equipped." end
     if r.issue then t[#t+1]=paint(C.warn,r.issue) end
     if r.owned then t[#t+1]="Counted in ownership: "..itemName(r.owned) end
-    t[#t+1]="Click the slot to choose a target. Right-click to reset."
+    t[#t+1]="Click the slot to set a fixed target. Right-click to restore automatic targeting."
     if columns.cost and r.mode~="keep" and r.mode~="ignore" then t[#t+1]="Click Cost to adjust the price." end
     return table.concat(t,"\n")
 end
@@ -240,6 +253,7 @@ local function editTarget(c,r,b)
             if mode~="keep" then
                 if r.choice.weapon~="dualTwo" or mode=="conquest" then choice.weapon=r.choice.weapon end
                 if mode==r.mode or (mode=="conquest" and r.mode=="auto") then choice.cost=r.choice.cost end
+                if mode=="honor" and r.upgrade then choice.cost=r.choice.honorCost end
             end
             if target=="replacement" then
                 -- Snapshot instance IDs, so a new copy of the same item still counts.
@@ -265,9 +279,12 @@ local function editCost(c,r,b)
     end
     local label=r.target=="craft" and "Heraldry units" or r.target=="replacement" and "Conquest" or modes[r.target]
     local function override()
-        local value=r.choice.cost
+        -- Adjusting the starter price must not freeze the slot on Honor or
+        -- carry the override into its future Conquest cost.
+        local field=r.upgrade and "honorCost" or "cost"
+        local value=r.choice[field]
         if r.mode=="auto" and r.target=="craft" then value=nil end
-        UI:Menu(A.SlotNames[slot].."  /  "..label,{},b,{value=value,save=function(n) change("cost",n) end})
+        UI:Menu(A.SlotNames[slot].."  /  "..label,{},b,{value=value,save=function(n) change(field,n) end})
     end
     local entries={{"Override cost  /  "..label,override,"Enter units per piece. Leave blank for the seasonal price.","edit"}}
     if slot==16 and r.weapon~="two" then
@@ -289,10 +306,10 @@ local function setup(c,b)
             entries[#entries+1]={A.Checked((choices.setup or "auto")==k)..setupNames[k],function()
                 choices.setup=k
                 A.Invalidate(c)
-            end,"Weapon layout\nReserves the chosen slots. Check weapon proficiency for this spec."}
+            end,"Weapons\nReserves the chosen slots. Check weapon proficiency for this spec."}
         end
     end
-    UI:Menu("Weapon layout",entries,b)
+    UI:Menu("Weapons",entries,b)
 end
 local function chooseCharacter(c,b)
     local entries={}
@@ -368,8 +385,10 @@ function UI:Gear(c)
     self:Control(self.w-361,44,114,25,c.perSpec and "Per spec" or "Character",not not c.perSpec,
         function() if c.spec then c.perSpec=not c.perSpec A.Invalidate(c) end end,
         "Plan scope\nToggle between a shared character plan and a separate plan for the last recorded spec. New spec plans copy the character plan.")
-    self:Control(self.w-244,44,134,25,setupNames[p.setup].."   v",false,function(_,b) setup(c,b) end,
-        "Weapon layout\nCurrent setting: "..setupNames[A.Choices(c).setup or "auto"])
+    local weapons=setupNames[p.setup] or "Unknown"
+    if (A.Choices(c).setup or "auto")=="auto" then weapons="Auto ("..weapons..")" end
+    self:Control(self.w-244,44,134,25,"Weapons   v",false,function(_,b) setup(c,b) end,
+        "Weapons\nCurrent setting: "..weapons)
     local warn=c.stale or c.review or p.partial
     self:Cell(self.w-107,44,96,25,paint(warn and C.warn or C.good,c.stale and "Stale" or c.review and "Review" or p.partial and "Partial" or "Priced"),
         warn and "edit" or "bar",function()
@@ -393,7 +412,7 @@ function UI:Gear(c)
     local summary=(best and "Equipped    " or "").."Armour "..s.socketed.."/"..s.settingSlots.." socketed   ·   "..s.missing.." missing   ·   "..s.owned.." held   ·   "..
         paint(C.gold,s.buy.." to buy"..(s.partial and "?" or ""))..
         (narrow and "" or "   ·   "..s.deferred.." deferred").."     |     "..gemSummary(s).."   ·   "..
-        paint(s.empty>0 and C.gold or C.dim,s.empty.." empty")
+        paint(s.empty>0 and C.gold or C.dim,s.empty.." unsocketed")
     self:Cell(11,104,space,24,A.Icon(A.SettingIcon())..summary,"odd",nil,function() return A.SocketTip(p) end,nil,"GameFontHighlightSmall")
     local columns=gearLayout(self,space,narrow,best)
 
@@ -441,9 +460,10 @@ function UI:Gear(c)
         local function cost(_,b) editCost(c,r,b) end
         cell("cost",rowCost(r),r.mode~="keep" and r.mode~="ignore" and cost or nil,tooltip)
         cell("enchant",enchantText(details.enchant),nil,
-            details.enchant and function() return enchantTip(slot,i,details.enchant) end or nil)
+            details.enchant and function() return enchantTip(slot,i,details.enchant) end or nil,
+            details.enchant=="missing" and "statusRed" or nil)
         cell("socket",socketText(details),nil,
-            details.socket and function() return socketTip(r,i,details) end or nil)
+            details.socket and function() return socketTip(r,i,details) end or nil,socketStyle[details.socket])
     end
     local hints={first.."-"..last.." / "..p.slots,"Click slot to edit","Right-click to reset"}
     if columns.item then hints[#hints+1]="Click item to pin" end

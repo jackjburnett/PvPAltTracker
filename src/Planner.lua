@@ -150,11 +150,14 @@ local function score(row, item, ownership)
     local location = item == row.equipped and 4 or (priority[item.loc] or 0)
     if ownership then return qualified[item.kind] and 1000 + location or nil end
     local value = (rank[item.kind] or 1) * 10 + location
-    -- The larger weights dominate ALL lower tie breakers across 16 slots.
+    -- Pins and completed targets take priority. Then allocate starter gear
+    -- where it saves an Honor purchase, even across the two ring slots.
+    -- Each weight dominates all lower tie breakers across 16 slots.
     if completes(row, item) then
-        if row.choice.pin or row.mode == "keep" then return 10000000 + value end
-        return 100000 + (row.mode ~= "auto" and 2000 or 0) + value
+        if row.choice.pin or row.mode == "keep" then return 100000000 + value end
+        return 1000000 + (row.mode ~= "auto" and 40000 or 0) + value
     end
+    if row.autoHonor and (item.kind == "honor" or item.kind == "bloody") then return 2000 + value end
     return value
 end
 
@@ -245,6 +248,7 @@ local function purchase(p, row, season)
     for _, item in ipairs(row.candidates) do
         if (not item.kind or item.kind == "unknown")
             and not (row.choice.replace and row.choice.replace[item.uid]) then
+            row.unverified = true
             row.issue = "Item type unverified. Estimate includes a possible replacement."
             issue(p, A.SlotNames[row.slot].." - "..row.issue, w)
             break
@@ -267,6 +271,12 @@ local function purchase(p, row, season)
     end
 end
 
+local function needsHonor(row)
+    if not row.autoHonor or row.cost ~= "conquest" or row.unverified then return false end
+    local item = row.best
+    return not item or item.kind == "other" or item.kind == "old"
+end
+
 local function credits(p, stock, season)
     local h, t, w = p.heraldry, p.tokens, p.conquest
     useStock(h)
@@ -280,7 +290,8 @@ local function credits(p, stock, season)
     if not stock.token then issue(p, "Weapon token stock unknown", w) end
     -- At most two purchases. Cover the most expensive affordable one first.
     local a, b = p.rows[16], p.rows[17]
-    if (b.price or 0) > (a.price or 0) then a, b = b, a end
+    if (b.price or 0) > (a.price or 0)
+        or (a.price == b.price and needsHonor(b) and not needsHonor(a)) then a, b = b, a end
     for _, row in ipairs({a, b}) do
         if row.tokens and row.tokens <= t.owned - t.used then
             t.used = t.used + row.tokens
@@ -291,6 +302,30 @@ local function credits(p, stock, season)
     -- A lone token cannot cover a two-token weapon, but it still reduces
     -- the number of additional tokens needed for that redemption.
     t.buy = math.max(0, t.need - t.owned)
+end
+
+-- Keep the final upgrade in the Conquest budget, including its token credit.
+-- Only the next purchase is displayed in Gear. Never persist a temporary
+-- target: the next inventory scan can advance this slot independently.
+local function starterGear(p, season)
+    for _, slot in ipairs(A.Slots) do
+        local r = p.rows[slot]
+        if r.autoHonor and r.unverified then p.honor.partial = true end
+        if needsHonor(r) and not r.credit then
+            r.upgrade = {cost=r.cost, price=r.price}
+            r.target, r.cost = "honor", "honor"
+            local key = r.weapon or slot
+            r.price = r.choice.honorCost or (season.honor and season.honor[key])
+            if r.unresolved then
+                r.price, p.honor.partial = nil, true
+            elseif not r.price then
+                r.issue = "Honor price unknown"
+                issue(p, A.SlotNames[slot].." - "..r.issue, p.honor)
+            else
+                p.honor.gross = p.honor.gross + r.price
+            end
+        end
+    end
 end
 
 -- Both gear views use the same interpretation of stored item data.
@@ -410,14 +445,14 @@ local function sockets(p, c, stock, season)
     end
 end
 
-function A.Plan(c, choices, season)
+function A.Plan(c, choices, season, honorFirst)
     choices, season = choices or c.choices or {}, season or A.Season
     local stock = c.stock or {}
     local items, equipped, index = inventory(c)
     local setup, main, off, unresolved = layout(c, choices, items, equipped, index)
     local p = {
         rows={}, slots=0, owned=0, equipped=0, bags=0, bank=0, finished=0, targets=0,
-        setup=setup, issues={}, partial=false,
+        setup=setup, issues={}, partial=false, honorFirst=honorFirst ~= false,
         conquest=wallet(c,"cq"), bloody=wallet(c,"bt"), honor=wallet(c,"honor"),
         heraldry=resource(stock.heraldry), tokens=resource(stock.token), reagent=resource(stock.reagent),
     }
@@ -441,6 +476,10 @@ function A.Plan(c, choices, season)
             row.targetID = season.dualTwoID
         end
         if row.mode == "auto" and choice.replace then row.mode = "conquest" end
+        -- Legacy automatic price overrides are in Conquest. A specific Fury
+        -- weapon is also an explicit request for a Conquest purchase.
+        row.autoHonor = p.honorFirst and row.mode == "auto" and not choice.cost
+            and not row.targetID and not c.scanPending and not c.stale
         p.rows[slot] = row
         for _, item in ipairs(items) do
             if fits(row, item) then
@@ -480,6 +519,7 @@ function A.Plan(c, choices, season)
         end
     end
     credits(p, stock, season)
+    if p.honorFirst then starterGear(p, season) end
     sockets(p, c, stock, season)
     settle(p, p.conquest, "Conquest")
     settle(p, p.bloody, "Bloody Token")

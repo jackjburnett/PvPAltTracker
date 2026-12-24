@@ -1,13 +1,13 @@
 # PvP Alt Tracker
 
-Track PvP ratings, daily wins, weekly quests and gear costs across your alts in World of Warcraft Retail. See who still needs a win and how much Conquest each character needs for their next upgrade.
+Track PvP ratings, daily wins, weekly quests, and gear costs across your alts in World of Warcraft Retail. See who still needs a win and how much Conquest each character needs for their next upgrade.
 
 ## Features
 
-- **Overview** — Compare PvP item levels and ratings for Solo Shuffle, 2v2, 3v3, Rated Battlegrounds and Battleground Blitz.
-- **Activities** — Check daily wins and weekly quest progress at a glance. Unfinished quests from previous weeks appear separately.
-- **Gear** — Choose **Equipped** or **Best owned** in Gear settings. Check enchants and sockets, set a target for each slot and see how much Conquest, Honor and Bloody Tokens you still need.
-- **Customisation** — Choose which columns to show in Overview, Activities and Gear. Keep favourites at the top. **PvPAT** is the default theme. Under **General**, you can switch to **Blizzard** or to **EllesmereUI** if its third-party skins are enabled.
+- **Overview** — Compare PvP item levels and ratings for Solo Shuffle, 2v2, 3v3, Rated Battlegrounds, and Battleground Blitz.
+- **Activities** — Check daily wins and weekly quest progress. Unfinished quests from previous weeks appear separately.
+- **Gear** — Choose **Equipped** or **Best owned** in Gear settings. Check enchants and sockets, set a target for each slot, and see how much Conquest, Honor, and Bloody Tokens you still need.
+- **Customisation** — Choose which columns to show in Overview, Activities, and Gear. Keep favourites at the top. **PvPAT** is the default theme. Under **General**, you can switch to **Blizzard** or to **EllesmereUI** if its third-party skins are enabled.
 
 ## Getting started
 

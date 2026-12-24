@@ -25,7 +25,7 @@ local function item(c,slot,kind,loc,weapon,socket)
         i.enchantID=(slot==5 and kind=="conquest") and 0 or 1
     end
     i.ilvl=c.ilvl+(slot%3-1)*3+(loc=="equip" and 0 or 4)
-    i.pvpLevel=(kind=="honor" or kind=="bloody") and 331 or 344
+    if kind~="old" then i.pvpLevel=(kind=="honor" or kind=="bloody") and 331 or 344 end
     if socket=="gem" or socket=="empty" then
         i.socketCount=1
         i.gemCount=socket=="gem" and 1 or 0
@@ -100,6 +100,9 @@ function A.Demo(now)
             if k~=17 or weapon then
                 -- Cinder isolates the 10-Heraldry replacement example.
                 local kind = n~=1 and (n+k)%9<n%8 and "honor" or k==3 and "tier" or "conquest"
+                -- Votive still needs a starter helm. Toggle Honor first in
+                -- Gear settings to compare the two shopping lists.
+                if n==3 and k==1 then kind="old" end
                 local socket = k==1 and "gem" or k==9 and (n%3==0 and "none" or "empty") or k==6 and "none"
                 if k==2 or k==11 then socket="gem" end
                 if k==12 then socket=n%2==1 and "empty" or "gem" end

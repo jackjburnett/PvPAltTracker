@@ -239,6 +239,122 @@ p = A.Plan(c)
 eq(p.honor.partial, true, "unpriced Honor gear marks its wallet partial")
 eq(p.sockets.partial, false, "unpriced Honor gear does not affect known socket count")
 
+-- Automatic Honor purchases are a step towards the same endgame plan.
+-- The two seasonal price tables deliberately differ.
+do
+    local alt = character(6,11,12)
+    alt.currency.honor.amount, alt.currency.cq.amount = 125, 400
+    local belt = add(alt, "pve", "INVTYPE_WAIST", "other", 6, "ineligible")
+    add(alt, "old", "INVTYPE_FINGER", "old", 11)
+    local plan = A.Plan(alt)
+    eq(plan.honorFirst, true, "Honor first defaults on")
+    eq(plan.rows[6].target, "honor", "PvE belt starts at Honor")
+    eq(plan.rows[11].target, "honor", "old ring starts at Honor")
+    eq(plan.rows[12].target, "honor", "confirmed empty slot starts at Honor")
+    eq(plan.rows[6].price, 650, "display the immediate price")
+    eq(plan.rows[6].upgrade.price, 700, "remember the final upgrade price")
+    eq(plan.honor.net, 650+500+500-125, "shared Honor balance")
+    eq(plan.conquest.net, 700+525+525-400, "Conquest includes all later upgrades")
+    eq(plan.finished, 0, "starter gear not owned yet")
+    eq(alt.choices[6], nil, "no automatic targets saved")
+    eq(belt.kind, "other", "no item edits")
+    local direct = A.Plan(alt, nil, nil, false)
+    eq(direct.rows[6].target, "conquest", "skip starter gear")
+    eq(direct.honor.gross, 0, "disabled Honor first")
+    eq(direct.conquest.net, plan.conquest.net, "same endgame cost")
+
+    local first = add(alt, "first", "INVTYPE_FINGER", "honor")
+    plan = A.Plan(alt)
+    eq(plan.honor.gross, 650+500, "one Honor ring in bags only covers one slot")
+    eq(plan.conquest.gross, 700+525+525, "first Honor ring still needs upgrading")
+    eq(plan.finished, 0, "Honor is temporary")
+    first.loc = "bank"
+    add(alt, "first", "INVTYPE_FINGER", "honor")
+    eq(A.Plan(alt).honor.gross, 650+500, "duplicate bank GUID buys no extra coverage")
+    add(alt, "second", "INVTYPE_FINGER", "bloody").loc = "bank"
+    plan = A.Plan(alt)
+    eq(plan.rows[11].target, "conquest", "current PvP ring advances")
+    eq(plan.rows[12].target, "conquest", "banked Bloody Token ring advances")
+    eq(plan.honor.gross, 650, "two distinct starter rings")
+    local stored = add(alt, "crafted", "INVTYPE_WAIST", "craft")
+    stored.loc = "bank"
+    plan = A.Plan(alt)
+    eq(plan.rows[6].target, "craft", "banked PvP craft goes straight to completion")
+    eq(plan.honor.gross, 0, "banked craft saves Honor")
+    eq(plan.conquest.gross, 1050, "banked craft saves Conquest")
+    eq(plan.rows[6].slotStatus, "wrong", "equipped belt still needs swapping")
+    eq(plan.finished, 1, "only the endgame piece counts")
+end
+
+do
+    local alt = character(6,11,12)
+    add(alt, "only", "INVTYPE_FINGER", "honor", 11)
+    alt.choices[11] = {mode="conquest"}
+    local plan = A.Plan(alt)
+    eq(plan.rows[11].cost, "conquest", "explicit Conquest target bypasses Honor")
+    eq(plan.rows[12].target, "conquest", "other ring can use the starter piece")
+    eq(plan.honor.gross, 650, "no duplicate ring purchase")
+    alt.choices[11] = {mode="keep", pin="only"}
+    eq(A.Plan(alt).rows[12].target, "honor", "pinned ring reserved for its slot")
+    alt.choices[6] = {mode="craft"}
+    plan = A.Plan(alt)
+    eq(plan.rows[6].target, "craft", "manual craft always wins")
+    eq(plan.heraldry.need, 4, "manual craft priced once")
+    eq(plan.honor.gross, 500, "no starter belt for a planned craft")
+    eq(plan.conquest.gross, 4*175+525, "craft plus eventual ring upgrade")
+    alt.choices[6] = {cost=620}
+    eq(A.Plan(alt).rows[6].cost, "conquest", "legacy price still in Conquest")
+    alt.choices[6] = {honorCost=405}
+    plan = A.Plan(alt)
+    eq(plan.rows[6].price, 405, "automatic Honor override")
+    eq(plan.conquest.gross, 700+525, "starter price cannot change Conquest")
+    add(alt, "starter", "INVTYPE_WAIST", "honor", 6, "none")
+    plan = A.Plan(alt)
+    eq(plan.rows[6].price, 700, "advance after edited starter price")
+    eq(plan.sockets.buy, 0, "defer a setting on a temporary piece")
+    alt.choices[6] = {mode="honor"}
+    plan = A.Plan(alt)
+    eq(plan.rows[6].done, true, "fixed Honor stays complete")
+    eq(plan.honor.gross, 500+5000, "automatic ring and manual belt setting share Honor")
+    eq(plan.conquest.gross, 525, "no later upgrade for a fixed target")
+    eq(A.Plan(alt, nil, nil, false).honor.gross, 5000, "settings still count when disabled")
+end
+
+do
+    local alt = character(16,17)
+    alt.choices.setup = "twohand"
+    alt.stock.token = 1
+    local plan = A.Plan(alt)
+    eq(plan.rows[16].price, 1700, "starter weapon price")
+    eq(plan.rows[16].cost, "honor", "partial tokens do not buy a weapon")
+    eq(plan.conquest.gross, 1800, "two-hand upgrade stays budgeted")
+    eq(plan.tokens.buy, 1, "one token still required")
+    eq(plan.rows[17].price, nil, "no Honor for disabled off hand")
+    alt.stock.token = 2
+    plan = A.Plan(alt)
+    eq(plan.rows[16].target, "conquest", "skip Honor when the token covers the weapon")
+    eq(plan.conquest.net, 0, "full redemption")
+    eq(plan.honor.gross, 0, "no redundant weapon")
+    alt.stock.token, alt.choices.setup = 1, "dual"
+    add(alt, "main", "INVTYPE_WEAPON", "honor", 16)
+    plan = A.Plan(alt)
+    eq(plan.rows[17].credit, 900, "equal-price token covers the vacant hand")
+    eq(plan.conquest.net, 900, "only one Conquest weapon remains")
+    eq(plan.honor.partial, false, "no unpriced starter purchase on either hand")
+end
+
+do
+    local alt = character(6)
+    alt.scanPending = true
+    eq(A.Plan(alt).honor.gross, 0, "no automatic purchases on a pending scan")
+    alt.scanPending = nil
+    add(alt, "unverified", "INVTYPE_WAIST", "unknown", 6, "unknown")
+    eq(A.Plan(alt).honor.gross, 0, "unverified is not confirmed PvE")
+    eq(A.Plan(alt).honor.partial, true, "unverified budget marked partial")
+    alt.items = nil
+    eq(A.Plan(alt).honor.gross, 0, "first scan required for Honor")
+end
+
 c = character(1,9,6)
 add(c, "helm", "INVTYPE_HEAD", "tier", 1, "gem")
 add(c, "wrist", "INVTYPE_WRIST", "craft", 9, "empty")
