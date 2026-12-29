@@ -14,10 +14,12 @@ src\Activity.lua
 src\Items.lua
 src\Planner.lua
 src\Roster.lua
+src\Purchases.lua
 src\Demo.lua
 src\Window.lua
 src\Columns.lua
 src\Gear.lua
+src\Plan.lua
 src\Options.lua
 src\Minimap.lua
 src\Core.lua

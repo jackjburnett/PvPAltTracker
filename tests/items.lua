@@ -1,5 +1,7 @@
 local A = {}
-for _, name in ipairs({"Season", "Items", "Planner"}) do
+-- Supply a localized global so the fallback cannot rely on English keywords.
+PVP_ITEM_LEVEL_TOOLTIP = "Anlegen: Erhoeht die Gegenstandsstufe im PvP auf mindestens %d."
+for _, name in ipairs({"Season", "Quests", "Items", "Planner", "Roster", "Purchases"}) do
     assert(loadfile("src/"..name..".lua"))("PvPAltTracker", A)
 end
 local S = A.Season
@@ -29,9 +31,9 @@ for _, class in ipairs({"WARRIOR","SHAMAN","PRIEST","DRUID"}) do
 end
 
 local equip, bags, data, links, server, requests = {}, {[0]={}, [1]={}, [5]={}, [6]={}, [13]={}}, {}, {}, 100, 0
-local function gear(uid, id, loc, bonus, gem, secondGem, enchant)
+local function gear(uid, id, loc, bonus, gem, secondGem, enchant, modifiers)
     local link = "|Hitem:"..id..":"..(enchant or "")..":"..(gem or "")..":"..(secondGem or "").."::::"..uid..":90:72::14:"..
-        (bonus and "1:"..bonus or "0")..":1:9:13658|h[Localised]|h"
+        (type(bonus)=="table" and #bonus..":"..table.concat(bonus,":") or bonus and "1:"..bonus or "0")..":"..(modifiers or "1:9:13658").."|h[Localised]|h"
     local item = {id=id, uid="Item-"..uid, link=link, equipLoc=loc}
     data[id], links[link] = item, item
     return item
@@ -177,7 +179,7 @@ assert(item(1).kind == "conquest" and item(6).kind == "bloody" and item(9).kind 
 assert(item(16).weapon == "caster" and item(17).weapon == "off" and item(28).weapon == "caster")
 assert(item(20).kind == "tier" and item(20).pvpLevel == 344 and item(21).kind == "other")
 assert(item(22).kind == "craft" and item(23).kind == "honor" and item(24).kind == "old")
-assert(item(25).kind == "unknown" and item(27).kind == "old" and item(31).kind == "unknown")
+assert(item(25).kind == "unknown" and item(27).kind == "old" and item(31).kind == "conquest")
 assert(item(22).unique == "category:456" and item(26).unique == "item:270575")
 assert(not item(29) and not item(30))
 assert(c.stock.heraldry == 4 and c.stock.setting == 1 and c.stock.token == 2 and c.stock.reagent == 5)
@@ -259,6 +261,126 @@ assert(A.Plan(c).rows[17].slotStatus == "unfinished")
 equip[17] = gear(17, 270821, "INVTYPE_WEAPON", nil, nil, nil, 8032)
 assert(not A.ScanItems(c, false))
 assert(A.Plan(c).rows[17].slotStatus == "complete")
+-- Same Evoker Catalyst boots, different instances. Neither their item ID,
+-- PvE level nor a 13658 in the modifier section determines PvP scaling.
+do
+    local boots = 271503 -- Calamitous Echo's Volcanic Stompers
+    local function makeBoots(uid, bonus)
+        local i = gear(uid, boots, "INVTYPE_FEET", bonus, nil, nil, 8032)
+        i.level = 344
+        return i
+    end
+    equip[8] = makeBoots(8, {13452,12833,13694,13697,1545})
+    equip[8].lines = {{leftText="Item Level 344"}, {leftText="331 Versatility"},
+        {leftText=string.format(PVP_ITEM_LEVEL_TOOLTIP,298)}}
+    bags[0][12] = makeBoots(60, {13452,13659,12833,13694,13697,1545})
+    bags[6][2] = makeBoots(61, {13452,12833,13694,13658,13697,1545})
+    canUseBank = true
+    assert(not A.ScanItems(c, true))
+    assert(item(8).kind=="other" and item(8).ilvl==344 and not item(8).pvpLevel)
+    assert(item(60).kind=="bloody" and item(60).pvpLevel==331)
+    assert(item(61).kind=="conquest" and item(61).pvpLevel==344)
+    local alt={items={item(8)},choices={setup="twohand"},currency={},stock={}}
+    for _,slot in ipairs(A.Slots) do if slot~=8 then alt.choices[slot]={mode="ignore"} end end
+    A.db=A.Database()
+    local function current()
+        A.Invalidate(alt)
+        return A.GetPlan(alt).rows[8],A.Purchases(alt)
+    end
+    local row, list = current()
+    assert(row.target=="honor" and list[1].currency=="honor")
+    alt.items[2] = item(60)
+    row,list = current()
+    assert(row.target=="conquest" and not row.issue and #list==1 and list[1].cost==700)
+    alt.items[3] = item(61)
+    row,list = current()
+    assert(row.done and row.best.loc=="bank" and row.slotStatus=="wrong" and #list==0)
+    assert(A.GetPlan(alt).bank==1 and A.GetPlan(alt).conquest.net==0)
+    -- Conversion or an applied bonus can leave the original item GUID intact.
+    equip[8] = makeBoots(8, {13452,13658,12833,13694,13697,1545})
+    assert(not A.ScanItems(c, false))
+    alt.items[1] = item(8)
+    row,list = current()
+    assert(row.done and row.slotStatus=="complete" and #list==0 and row.best==item(8))
+    assert(A.GetPlan(alt).equipped==1 and item(8).source:find("13658"))
+    equip[8] = makeBoots(8, 13657)
+    assert(not A.ScanItems(c, false))
+    assert(item(8).kind=="honor" and item(8).pvpLevel==331)
+    -- PvE gear upgraded in place keeps its ordinary level and any existing
+    -- sockets. Recognize the localized effect when the primary bonus is absent.
+    equip[8] = makeBoots(8, nil)
+    equip[8].level,equip[8].sockets,equip[8].gem = 312,1,5678
+    equip[8].lines={{type=30},{leftText="|cff00ff00"..string.format(PVP_ITEM_LEVEL_TOOLTIP,344).."|r"}}
+    assert(not A.ScanItems(c, false))
+    assert(item(8).kind=="conquest" and item(8).pvpLevel==344 and item(8).ilvl==312)
+    checkSockets(8,"gem",1,1)
+    equip[8].lines[2].leftText="|cnGREEN_FONT_COLOR:"..string.format(PVP_ITEM_LEVEL_TOOLTIP,331).."|r"
+    assert(not A.ScanItems(c, false))
+    assert(item(8).kind=="honor" and item(8).pvpLevel==331)
+    local prior = c.items
+    equip[8].lines[2].leftText=secret
+    assert(A.ScanItems(c, false) and c.items==prior)
+    equip[8].lines[2].leftText=nil
+    assert(not A.ScanItems(c, false) and item(8).kind=="other")
+    -- Varnish grants the same scaling as a converted PvP helm, but it does
+    -- not add Jeweler's Setting eligibility. Actual gems still take priority.
+    local function helm(bonuses, modifiers)
+        equip[1]=gear(1,271502,"INVTYPE_HEAD",bonuses,nil,nil,8032,modifiers)
+        equip[1].set=2055
+        assert(not A.ScanItems(c,false))
+        return item(1)
+    end
+    local varnished=helm({13452,13658,12833,13691,13696,13697,1545},"2:9:13658:64:268242")
+    assert(varnished.kind=="tier" and varnished.pvpLevel==344 and varnished.socket=="pve")
+    assert(varnished.originalID==268242)
+    assert(helm({13658},"1:64:270748").socket=="none") -- Original PvP vendor helm.
+    assert(helm({13658},"1:9:13696:64:270748").socket=="unknown") -- Outside the declared pairs.
+    assert(helm({13658,13696,13554}).socket=="unknown") -- Contradictory markers.
+    assert(helm({13658,13696},"1:64:270748").socket=="unknown")
+    assert(helm({13658,13696,13695}).socket=="unknown") -- Already applied, no second purchase.
+    assert(helm({13658}).socket=="unknown") -- Scaling alone is insufficient.
+    assert(helm({13696}).socket=="pve") -- Same slot without scaling.
+    for _,slot in ipairs({6,9,8}) do
+        local loc=({[6]="INVTYPE_WAIST",[9]="INVTYPE_WRIST",[8]="INVTYPE_FEET"})[slot]
+        local saved={link=gear(slot,280000+slot,loc,{13658,13696}).link,kind="conquest",
+            equipLoc=loc,socketCount=0,loc="bank"}
+        A.UpgradeItemScaling({items={saved}})
+        if slot==8 then assert(not saved.socket) else assert(saved.socket=="pve") end
+    end
+    local converted=helm({13554,13658,12833})
+    assert(converted.kind=="tier" and converted.socket=="none")
+    local head={items={varnished},choices={[1]={mode="conquest"}},stock={setting=0}}
+    local h=A.Plan(head)
+    assert(h.rows[1].slotStatus=="unfinished" and h.sockets.buy==0 and h.owned==1)
+    assert(h.sockets.jewelbinders==1 and h.sockets.honor==0 and h.reagent.need==0)
+    head.items[1]=converted
+    h=A.Plan(head)
+    assert(h.rows[1].slotStatus=="unfinished" and h.sockets.buy==1 and h.owned==1)
+    local marker=helm({13554})
+    assert(marker.kind=="other" and not marker.pvpLevel)
+    local applied=helm({13554,13658,13576})
+    assert(applied.socket~="none")
+    equip[1].sockets, equip[1].gem=1,5678
+    assert(not A.ScanItems(c,false))
+    checkSockets(1,"gem",1,1)
+    -- A saved bank copy can be reclassified without a trip back to the bank.
+    local old=A.Copy(item(61))
+    old.kind,old.source="unknown","PvP scaling on unrecognized item"
+    local cached={items={old,{kind="unknown",pvpLevel=331,loc="bag"},
+        {kind="other",ilvl=344},{kind="unknown",pvpLevel=298}},season="11:2",choices={[8]={pin=old.uid}}}
+    local savedHelm=A.Copy(varnished)
+    savedHelm.socket="none"
+    cached.items[5]=savedHelm
+    local db=A.Database({version=2,chars={evoker=cached,previous={season="11:1",items={{kind="unknown",pvpLevel=344}}}}})
+    assert(savedHelm.socket=="pve" and savedHelm.originalID==268242)
+    local legacy=A.Copy(savedHelm)
+    legacy.originalID,legacy.socket=nil,"ineligible"
+    A.Database({version=3,chars={alt={items={legacy}}}})
+    assert(legacy.socket=="pve" and legacy.originalID==268242)
+    assert(db.version==4 and old.kind=="conquest" and old.loc=="bank" and cached.choices[8].pin==old.uid)
+    assert(cached.items[2].kind=="honor" and cached.items[3].kind=="other" and cached.items[4].kind=="unknown")
+    assert(db.chars.previous.items[1].kind=="unknown" and A.Database(db)==db)
+end
 function GetAverageItemLevel() return 342, 322.65, 340 end
 A.ScanLevel(c)
 assert(c.ilvl==322.65 and c.ilvlPvp==340 and c.ilvlAt==server)
@@ -268,4 +390,4 @@ assert(c.ilvl==322.65 and c.ilvlPvp==340)
 function GetAverageItemLevel() return 352, 331, nil end
 A.ScanLevel(c)
 assert(c.ilvl==331 and c.ilvlPvp==340)
-print("Inventory, instance item levels, seasonal classification, socket evidence, stock, bank, secret and retry checks passed")
+print("Inventory, instance item levels, seasonal scaling, Catalyst conversions, PvE upgrades, saved gear, socket evidence, stock, bank, secret and retry checks passed")

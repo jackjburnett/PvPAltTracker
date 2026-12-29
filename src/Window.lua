@@ -17,7 +17,8 @@ function A.Age(at)
 end
 local function tip(b)
     if not b.tip then return end
-    local message = type(b.tip)=="function" and b.tip() or b.tip
+    local message = b.tip
+    if type(message)=="function" then message=message() end
     if not message then return end
     local g = GameTooltip
     g:SetOwner(b, "ANCHOR_RIGHT")
@@ -98,7 +99,7 @@ if EllesmereUI and EllesmereUI.RegisterSkin then
         skin=api
         if api.OnLooksChanged then
             api.OnLooksChanged(function()
-                if UI.theme=="EllesmereUI" and not InCombatLockdown() then UI:Draw() end
+                if (UI.theme=="EllesmereUI" or (UI.planPopup and UI.planPopup.theme=="EllesmereUI")) and not InCombatLockdown() then UI:Draw() end
             end)
         end
     end)
@@ -140,7 +141,9 @@ local function skinColor(getter,defaultR,defaultG,defaultB)
 end
 
 -- Derive table colours from the live EUI panel and accent, once per repaint.
+local activeTheme
 local function palette(theme)
+    activeTheme=theme
     A.Colors.gold,A.Colors.aqua=gold,aqua
     if theme=="Blizzard" then
         A.Colors.gold,A.Colors.aqua="ffd100","ffecac"
@@ -218,13 +221,13 @@ local nativeArt={
 }
 local function cellArt(b,style,font)
     if b.groupTab then
-        if UI.theme=="EllesmereUI" then b.fill:SetColorTexture(unpack(UI.euiColors.band)) end
+        if activeTheme=="EllesmereUI" then b.fill:SetColorTexture(unpack(UI.euiColors.band)) end
         return
     end
     if b.nativeHeader then return end
     style=style or "clear"
     local fill=statusFill[style]
-    if UI.theme=="Blizzard" then
+    if activeTheme=="Blizzard" then
         -- Pooled cells may still have a favourite or current-character tint.
         b.fill:SetVertexColor(1,1,1,1)
         if fill then
@@ -239,7 +242,7 @@ local function cellArt(b,style,font)
         b.highlight:SetAtlas("auctionhouse-ui-row-highlight")
         b.highlight:SetBlendMode("ADD")
         b.highlight:SetAlpha(fill and .08 or .22)
-    elseif UI.theme=="EllesmereUI" then
+    elseif activeTheme=="EllesmereUI" then
         if not b.skinnedHeader then
             b.fill:SetColorTexture(unpack(fill or UI.euiColors[style]))
             local a=UI.accent
@@ -348,13 +351,14 @@ function UI:Control(x,y,w,h,text,selected,action,tooltip,tab,id)
         end
     end
     b.drawPass=self.drawPass
+    return b
 end
 
-function UI:Cell(x,y,w,h,label,style,click,tooltip,align,font)
+function UI:Cell(x,y,w,h,label,style,click,tooltip,align,font,poolRole)
     -- A header must never be recycled as a data row. EUI also keeps a
     -- persistent font binding, so its small and normal text pools differ.
     local header=style=="head"
-    local role=header and "header" or style=="band" and "groupTab" or "body"
+    local role=header and "header" or style=="band" and "groupTab" or poolRole or "body"
     if self.theme=="EllesmereUI" then role=role..(font or "GameFontHighlight") end
     local key=self.theme..role
     local bucket=self.buckets[key]
@@ -400,7 +404,7 @@ function UI:Meter(done,total)
         if done==total then b.meter:SetVertexColor(.27,1,.35,1)
         else b.meter:SetVertexColor(1,.79,.19,1) end
     elseif self.theme=="EllesmereUI" then
-        local a=self.accent
+        local a=UI.accent
         b.meter:SetColorTexture(a[1],a[2],a[3],done==total and 1 or .68)
     elseif done==total then b.meter:SetColorTexture(.32,.87,.55,.82)
     else b.meter:SetColorTexture(.19,.65,.70,.68) end
@@ -527,23 +531,26 @@ function UI:Footer(label,hint)
     self:Cell(46,y,34,23,">","bar",function() self:Scroll(-1) end,"Next rows\nMouse wheel to scroll")
     self:Cell(84,y,self.w-121,23,A.Paint(dim,label),nil,nil,hint or label,"LEFT","GameFontHighlightSmall")
 end
-function UI:Draw()
-    local f=self.frame
-    if not f or not f:IsShown() then return end
+-- The tracker and purchase popup share styling, but own their rows and controls.
+function UI:BeginDraw()
     self.used=0
     self.buckets=self.buckets or {}
     for _,bucket in pairs(self.buckets) do
         bucket.last,bucket.used=bucket.used,0
     end
-    self.w,self.h=math.floor(f:GetWidth()+.5),math.floor(f:GetHeight()+.5)
-    local w=self.w
-    local db=A.db
-    local banner = db.demo and "DEMO" or db.unsupported and "REVIEW" or "PvP Alt Tracker"
-
     self:ApplyTheme()
     self.controls=self.controls or {}
     self.drawPass=(self.drawPass or 0)+1
-    self.h=self.h-self.inset
+end
+function UI:Draw()
+    if self.planPopup and self.planPopup.frame:IsShown() then self:DrawPlan() end
+    local f=self.frame
+    if not f or not f:IsShown() then return end
+    self:BeginDraw()
+    self.w,self.h=math.floor(f:GetWidth()+.5),math.floor(f:GetHeight()+.5)-self.inset
+    local w=self.w
+    local db=A.db
+    local banner = db.demo and "DEMO" or db.unsupported and "REVIEW" or "PvP Alt Tracker"
     local native=self.theme=="Blizzard"
     local activities=self.view=="Activities"
     local compact=activities and w<812
@@ -596,6 +603,9 @@ function UI:Draw()
     if not native then self:Cell(w-42,9,31,29,A.Paint(A.Colors.gold,"X"),"edit",function() f:Hide() end,"Close") end
     if self.view=="Gear" and db.chars[self.guid] then self:Gear(db.chars[self.guid])
     else self:Roster() end
+    self:EndDraw()
+end
+function UI:EndDraw()
     for _,b in pairs(self.controls) do
         if b.drawPass~=self.drawPass then b:Hide() end
     end

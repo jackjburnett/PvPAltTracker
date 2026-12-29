@@ -142,8 +142,8 @@ end
 local function flag(c, key, won, source, detail, now, closed)
     local prev = automatic(c, key)
     if not c.dailyReset then return end
-    if prev and prev.status == "done" then
-        -- Only upgrade an inferred flag to the explicit active-match field.
+    if prev and prev.status == "done" and not prev.preview then
+        -- A reward preview is provisional. Confirmed wins survive late updates.
         if not (won and source == "C_PvP.GetPVPActiveMatchPersonalRatedInfo" and prev.source ~= source) then return end
     end
     if not closed and type(won) ~= "boolean" then return end
@@ -154,14 +154,21 @@ local function flag(c, key, won, source, detail, now, closed)
     put(c, key, entry)
 end
 
--- One positive observation is enough per queue/reset. No counters and no guessing reward credit.
+-- One win is enough for the daily Blitz objective. It does not prove a
+-- specific payout. Other queues still need their own daily confirmation.
 function A.Observe(c, key, matchID)
     if not queueByKey[key] or key == "solo" or not safe(matchID) then return false end
     local now = GetServerTime()
     prepare(c, now)
     local prev = automatic(c, key)
-    if not c.dailyReset or (prev and (prev.matchID or prev.status == "done")) then return false end
-    local entry = cell("unknown", "PVP_MATCH_COMPLETE", "Win observed today. Daily credit awaits confirmation.", now)
+    if not c.dailyReset or (prev and prev.status == "done" and not prev.preview) then return false end
+    if key ~= "blitz" and prev and prev.matchID then return false end
+    local entry
+    if key == "blitz" then
+        entry = cell("done", "PVP_MATCH_COMPLETE", "Your team won a rated Battleground Blitz today.", now)
+    else
+        entry = cell("unknown", "PVP_MATCH_COMPLETE", "Win observed today. Daily credit awaits confirmation.", now)
+    end
     entry.observed, entry.matchID = true, matchID
     put(c, key, entry)
     return true
@@ -169,8 +176,9 @@ end
 
 local function matchKey()
     if read(P.IsRatedSoloShuffle) then return "solo" end
-    if read(P.IsRatedSoloRBG) then return "blitz" end
-    if read(P.IsRatedBattleground) and read(P.IsRatedSoloRBG) == false then return "rbg" end
+    local blitz = read(P.IsRatedSoloRBG)
+    if blitz then return "blitz" end
+    if read(P.IsRatedBattleground) and blitz == false then return "rbg" end
     if read(P.IsRatedArena) and read(P.IsRatedSoloShuffle) == false and GetBattlefieldStatus then
         for i=1, read(GetMaxBattlefieldID) or 0 do
             local ok, status, _, size, rated = pcall(GetBattlefieldStatus, i)
@@ -180,21 +188,99 @@ local function matchKey()
             end
         end
     end
+    return nil, blitz == nil
 end
 
-local function matchResult(c, winner, duration, now)
-    local key = matchKey()
+-- Only retry a result for a completion event we actually received today.
+-- An old scoreboard can remain open across the daily reset.
+local pendingBlitz
+local function matchResult(c, winner, duration, now, completed)
+    if completed then pendingBlitz = nil end
+    if read(C_Commentator and C_Commentator.IsSpectating) then return end
+    local key, blitzUnknown = matchKey()
+    if completed and c.dailyReset and (key == "blitz" or blitzUnknown) then
+        pendingBlitz = {player=c, reset=c.dailyReset, at=now, winner=winner}
+    end
     if not key then return end
+    if key ~= "blitz" then pendingBlitz = nil end
     local info = read(P.GetPVPActiveMatchPersonalRatedInfo)
     if info and safe(info.hasWonBracketToday) == true then
+        pendingBlitz = nil
         flag(c, key, true, "C_PvP.GetPVPActiveMatchPersonalRatedInfo",
             "Server reports a bracket win today. Payout is separate.", now)
+    elseif key == "blitz" then
+        local result = pendingBlitz
+        if not result or result.player ~= c or result.reset ~= c.dailyReset or now-result.at > 60 then
+            pendingBlitz = nil
+            return
+        end
+        -- Mirror Blizzard's scoreboard. Blitz teams can differ from the
+        -- player's racial faction. A draw or an unreadable team is not a win.
+        if result.winner == nil then result.winner = read(P.GetActiveMatchWinner) end
+        local team = read(GetBattlefieldArenaFaction)
+        if result.winner == nil or team == nil then return end
+        if (team == 0 or team == 1) and team == result.winner then
+            A.Observe(c, key, "blitz/"..result.at)
+        end
+        pendingBlitz = nil
     elseif key ~= "solo" and (winner == 0 or winner == 1) and winner == read(GetBattlefieldArenaFaction) then
         A.Observe(c, key, key .. "/" .. (now - (duration or 0)))
     end
 end
 
 local enabled, statsReady, statsSpec, refreshAfterMatch = {}, false, nil, false
+
+-- Blizzard's fourth return is the base currency list. The fifth return
+-- describes role incentives, which must never be added to the win preview.
+-- Call via read() so a restricted or unavailable preview can't abort a scan.
+local function conquestQuantity(getRewards)
+    if not getRewards then return end
+    local _, _, _, rewards = getRewards()
+    if type(safe(rewards)) ~= "table" then return end
+    local amount
+    for _, reward in ipairs(rewards) do
+        if type(safe(reward)) ~= "table" then return end
+        local id = safe(reward.id)
+        if not id then return end
+        if id == currencies.cq then
+            local quantity = safe(reward.quantity)
+            if type(quantity) ~= "number" or amount then return end
+            amount = quantity
+        end
+    end
+    return amount
+end
+
+-- Match Blizzard's PvP tooltip. GetRatedSoloRBGRewards can return 15000
+-- for 150 Conquest. Wallet balances are already in display units.
+local function conquestPreview(getRewards, prices)
+    local raw = read(conquestQuantity, getRewards)
+    if not raw then return end
+    local info = read(C_CurrencyInfo and C_CurrencyInfo.GetBasicCurrencyInfo, currencies.cq, raw)
+    local shown = info and safe(info.displayAmount)
+    if type(shown) == "number" and shown ~= raw then return shown, raw end
+    -- The currency helper may be unavailable at login. Only convert exact
+    -- known Blitz previews in hundredths, never arbitrary currency values.
+    if prices and (raw == prices.first * 100 or raw == prices.subsequent * 100) then
+        return raw / 100, raw
+    end
+    return raw, raw
+end
+
+local function blitzFallback(c, now)
+    if not c.dailyReset or enabled.blitz == false then return end
+    local prev = automatic(c, "blitz")
+    if prev and not prev.preview and (prev.status == "done" or prev.status == "available") then return end
+    local prices = A.Season.blitzConquest
+    local amount = conquestPreview(P.GetRatedSoloRBGRewards, prices)
+    if not amount or not prices or (amount ~= prices.first and amount ~= prices.subsequent) then return end
+    local done = amount == prices.subsequent
+    local entry = cell(done and "done" or "available", "C_PvP.GetRatedSoloRBGRewards",
+        "Inferred from the "..amount.." Conquest preview for "..(done and "a repeat win." or "the first win."), now)
+    entry.preview = amount
+    put(c, "blitz", entry)
+end
+
 -- A diagnostic read must not advance any daily or rating snapshots.
 function A.RatedDebug()
     if InCombatLockdown and InCombatLockdown() then return "Live flags deferred in combat." end
@@ -208,6 +294,13 @@ function A.RatedDebug()
             end
         end
     end
+    local function preview(name, getRewards, prices)
+        local amount, raw = conquestPreview(getRewards, prices)
+        flags[#flags+1] = name.." CQ preview="..tostring(amount or "?")..
+            (raw and (" (raw "..raw..")") or "")
+    end
+    preview("Blitz", P.GetRatedSoloRBGRewards, A.Season.blitzConquest)
+    preview("RBG", P.GetRatedBGRewards)
     return table.concat(flags,"  ")
 end
 function A.RequestActivity()
@@ -506,7 +599,7 @@ function A.ActivityEvent(c, event, ...)
         local winner, duration = ...
         local now = GetServerTime()
         prepare(c, now)
-        matchResult(c, safe(winner), safe(duration), now)
+        matchResult(c, safe(winner), safe(duration), now, true)
         refreshAfterMatch = true
     elseif event == "GOSSIP_SHOW" or event == "QUEST_GREETING" or event == "QUEST_DETAIL"
         or event == "QUEST_TURNED_IN" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" then
@@ -562,8 +655,12 @@ function A.ScanActivity(c)
     local activeBrawl = brawl(c, now)
     for _, def in ipairs(A.Queues) do
         if def.bracket then rated(c, def, now) end
+        if def.key == "blitz" then blitzFallback(c, now) end
         if c.dailyReset and not automatic(c, def.key) then
             local reason = def.bracket and "No daily flag received for this bracket." or "Waiting for PvP reward data."
+            if def.key == "blitz" then
+                reason = "No Blitz win flag or recognised Conquest preview. Use /pvat refresh to check again."
+            end
             put(c, def.key, cell("unknown", "No flag", reason, now))
         end
     end

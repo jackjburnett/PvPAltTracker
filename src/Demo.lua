@@ -36,6 +36,7 @@ local function item(c,slot,kind,loc,weapon,socket)
         i.socketCount,i.gemCount=0,0
     end
     c.items[#c.items+1] = i
+    return i
 end
 
 function A.Demo(now)
@@ -106,7 +107,13 @@ function A.Demo(now)
                 local socket = k==1 and "gem" or k==9 and (n%3==0 and "none" or "empty") or k==6 and "none"
                 if k==2 or k==11 then socket="gem" end
                 if k==12 then socket=n%2==1 and "empty" or "gem" end
-                item(c,k,kind,"equip",weapon,socket or nil)
+                -- Zephyr wears a PvE helm with Varnish alongside PvP armour.
+                if n==12 and k==1 then
+                    local helm=item(c,k,"tier","equip",nil,"pve")
+                    helm.id,helm.name=271502,"Calamitous Echo's Ebon Greathorns"
+                else
+                    item(c,k,kind,"equip",weapon,socket or nil)
+                end
             end
         end
         item(c,11,"conquest","bag")

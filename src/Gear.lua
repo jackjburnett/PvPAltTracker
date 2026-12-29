@@ -2,23 +2,24 @@ local _, A = ...
 local UI,C,paint=A.UI,A.Colors,A.Paint
 local kindName={conquest="Conquest",tier="PvP tier",craft="Crafted PvP",honor="Honor",bloody="Bloody Token",
     old="Older season",other="Other",unknown="Unverified"}
-local targets={"keep","conquest","craft","bloody","honor","replacement"}
-local modes={keep="Keep",conquest="Conquest",craft="Crafted",bloody="Bloody Tokens",honor="Honor",
-    replacement="Conq Replacement",ignore="-"}
+local targets={"keep","conquest","craft","bloody","honor"}
+local modes={keep="Keep",conquest="Conquest",craft="Crafted",bloody="Bloody Tokens",honor="Honor",ignore="-"}
 local modeHelp={
     keep="Keep the equipped item.",
-    conquest="Plan for Conquest gear or current PvP tier.",
+    conquest="Conquest gear, converted pieces and PvE gear with 344 PvP scaling count.",
     craft="Plan for crafted PvP gear. Costs are shown in Heraldry units.",
-    bloody="Plan for Bloody Token gear. Some slots have no vendor item.",
-    honor="Plan for Honor gear. The Honor total also includes Jeweler's Settings.",
-    replacement="Require a new Conquest piece. Items you already own when you select this target are excluded.",
+    bloody="Gear with 331 PvP scaling meets this target. Some slots have no Bloody Token vendor item.",
+    honor="Gear with 331 PvP scaling meets this target. The Honor total also includes Jeweler's Settings.",
     ignore="This slot was excluded in an earlier plan. Choose a target to include it.",
 }
 local setupNames={auto="Auto",dual="Dual wield",twohand="Two-hand",shield="Shield",offhand="Held off-hand",titan="Dual 2H"}
 local weaponNames={one="One-hand",caster="Caster main hand",two="Two-hand",off="Held off-hand",shield="Shield",dualTwo="Fury Battleaxe"}
-local socketNames={none="Missing",noSocket="No socket",empty="Unsocketed",gem="Gemmed",ineligible="Ineligible",absent="No item",unknown="Unknown"}
+local socketNames={none="Missing",pve="Jewelbinder",noSocket="No socket",empty="Unsocketed",gem="Gemmed",ineligible="Ineligible",absent="No item",unknown="Unknown"}
 local unit={conquest=" CQ",bloody=" BT",craft=" Heraldry",honor=" Honor"}
+A.GearTargets,A.GearUnits,A.GearWeapons=modes,unit,weaponNames
 local zone={equip="Equipped",bag="Bags",bank="Bank"}
+-- Display completion without changing the saved goal or its pricing units.
+local function shownTarget(r) return r.done and "keep" or r.target end
 local function issues(p)
     if not p.partial then return "" end
     return "\n"..paint(C.warn,"Partial estimate").."\n"..table.concat(p.issues,"\n")
@@ -30,10 +31,42 @@ end
 function A.OwnershipTip(c,p)
     return "Conquest slots  "..p.owned.."/"..p.slots..
         "\n"..p.equipped.." equipped   "..p.bags.." bags   "..p.bank.." bank"..
-        "\nCounts unique Conquest, PvP tier and equivalent crafted pieces, including ignored slots."..
+        "\nCounts unique pieces with 344 PvP scaling, including crafted and converted gear."..
         "\n"..setupNames[p.setup].." / "..p.slots.." usable slots."..
         "\n"..p.finished.."/"..p.targets.." targets finished, excluding skipped slots."..
         "\nInventory: "..A.Age(c.itemsAt or (c.items and c.seen)).."  /  Bank: "..A.Age(c.bankAt)..issues(p)
+end
+local function targetTip(p)
+    return "Target  "..p.finished.."/"..p.targets..
+        "\nSlots where you own the piece your target calls for, including bags and bank."..
+        "\n331 PvP scaling covers Honor or Bloody Tokens. Automatic targets then advance to Conquest."..
+        "\nClick the next purchase to change your plan."..issues(p)
+end
+-- Keep the Gear shortcut and the Plan window in sync as priorities change.
+function A.NextPurchaseLabel(entry)
+    local row=entry.row
+    local cost=(entry.cost or "?")..unit[entry.currency]
+    if row.credit then cost=row.tokens..(row.tokens==1 and " token" or " tokens") end
+    local color=entry.currency=="conquest" and not row.credit and C.gold or C.text
+    local label=paint(C.text,"Next: "..A.SlotNames[entry.slot].." ")..paint(color,cost)
+    return label,cost
+end
+local function planButton(c,p)
+    local entry=A.Purchases(c)[1]
+    if not entry then
+        if not c.items or c.scanPending then return "Plan Pending","Waiting for an inventory scan." end
+        if c.stale then return "Plan Stale","Log in on this character to refresh the inventory." end
+        if p.targets>0 and p.finished==p.targets then return "Plan Complete","All gear targets met." end
+        return "Plan No purchases","Check your gear targets and pinned items."
+    end
+    local row,slot=entry.row,A.SlotNames[entry.slot]
+    local currency=unit[entry.currency]
+    local label,cost=A.NextPurchaseLabel(entry)
+    local tip="Next purchase   /   "..slot.."   /   "..modes[row.target]..
+        "\nCost   "..cost.."   /   To earn   "..(entry.needed or "?")..currency..
+        (row.issue and "\n"..paint(C.warn,row.issue) or "")..
+        "\nClick to open Plan and change the purchase order."
+    return label,tip
 end
 local function stock(name,r)
     return name..": "..r.need.." needed, "..r.used.." of "..r.owned.." used, "..r.buy.." short"
@@ -49,7 +82,7 @@ function A.WalletTip(title,p,k)
             t[#t+1]=A.SlotNames[slot].."   "..(r.price or "?")..unit[r.cost]..(r.credit and "   covered by token" or "")
         end
     end
-    if k=="honor" then
+    if k=="honor" and p.checkSockets then
         t[#t+1]=p.sockets.buy.." settings at "..((A.db.prices or A.Season).setting or "?").." Honor each"
         t[#t+1]=stock("Infused Heliotrope",p.reagent)
         t[#t+1]="Optional reagent purchase: +"..p.sockets.optionalHonor.." Honor (excluded)"
@@ -78,11 +111,20 @@ function A.SocketTip(p)
         local r=p.rows[slot]
         if r.empty and r.empty>0 then
             lines[#lines+1]=A.SlotNames[slot].."   "..gemsNeeded(r.empty)
+        elseif r.socket=="pve" and not r.deferred and r.mode~="ignore" then
+            lines[#lines+1]=A.SlotNames[slot].."   Miasmic Jewelbinder"
         elseif r.socket=="unknown" then
             lines[#lines+1]=A.SlotNames[slot].."   Unknown"
         end
     end
     if s.gemUnknown>0 then lines[#lines+1]="Log in on this character to refresh unknown items." end
+    if not p.checkSockets then
+        lines[#lines+1]="Missing socket checks are off in Gear settings."
+        return table.concat(lines,"\n")
+    end
+    if s.jewelbinders>0 then
+        lines[#lines+1]="PvE sockets   "..s.jewelbinders.." needed. No Honor cost."
+    end
     return table.concat(lines,"\n").."\n \nVenomous Jeweler's Settings\nHead, wrists and waist  /  "..s.socketed.."/"..s.settingSlots.." socketed"..
         "\n"..s.missing.." eligible missing   -   "..s.owned.." held   =   "..s.buy.." to buy"..
         "\n"..s.deferred.." deferred   "..s.unknown.." unknown   "..s.ignored.." ignored"..
@@ -97,7 +139,7 @@ local function socketLabel(i)
     return socketNames[i.socket] or "-"
 end
 -- Status fills supply white text. Keep unverified and ineligible items neutral.
-local socketStyle={none="statusRed",empty="statusYellow"}
+local socketStyle={none="statusRed",pve="statusRed",empty="statusYellow"}
 local function socketText(r)
     local label=socketLabel(r)..(r.deferred and " *" or "")
     if socketStyle[r.socket] then return label end
@@ -107,20 +149,22 @@ local function socketTip(r,i,details)
     local lines={A.SlotNames[r.slot].."  /  "..socketLabel(details)}
     if i then lines[#lines+1]=i.name or "Item" end
     if details.socket=="unknown" then
-        lines[#lines+1]="Socket data unavailable. Log in on this character to refresh."
+        lines[#lines+1]="Socket eligibility unconfirmed. No purchase included."
+    elseif details.socket=="pve" then
+        lines[#lines+1]="Use a Miasmic Jewelbinder for this PvE socket. No Honor cost."
     elseif details.socketCount then
         lines[#lines+1]=details.gemCount.." filled   /   "..gemsNeeded(details.empty)
     elseif details.socket=="none" then
-        lines[#lines+1]="No socket on this piece."
+        lines[#lines+1]="Use a Venomous Jeweler's Setting for this PvP socket."
     elseif details.socket=="ineligible" then
-        lines[#lines+1]="This item cannot use the current PvP setting."
+        lines[#lines+1]="No eligible socket item detected for this piece."
     end
     if not r.settingSlot then
-        lines[#lines+1]="Jeweler's Settings apply only to head, wrists and waist."
+        lines[#lines+1]="Extra armour sockets are limited to helms, bracers and belts."
     elseif r.mode=="ignore" then
         lines[#lines+1]="Excluded from the settings plan."
-    elseif details.socket=="none" and (i~=r.equipped or r.deferred) then
-        lines[#lines+1]="Setting deferred until the replacement is equipped."
+    elseif (details.socket=="none" or details.socket=="pve") and (i~=r.equipped or r.deferred) then
+        lines[#lines+1]="Excluded from totals until the target piece is equipped."
     elseif details.socket=="none" then
         lines[#lines+1]="One setting included before subtracting stock."
     end
@@ -144,6 +188,7 @@ local function itemName(i)
     local color=({conquest="c7afff",tier="c7afff",craft=C.aqua,bloody="ff988e",honor="7dbfff",unknown=C.warn})[i.kind] or C.dim
     return A.Icon(i.icon)..paint(color,i.name or ("Item "..(i.id or "?")))
 end
+A.GearItemName=itemName
 local function itemLevels(i,narrow)
     if not i then return paint(C.dim,"-") end
     local actual=paint(i.ilvl and C.text or C.dim,i.ilvl or "?")
@@ -152,16 +197,29 @@ local function itemLevels(i,narrow)
 end
 local function itemTip(c,i)
     if not i then return "No piece recorded" end
-    local t={i.link or i.name or "Item",kindName[i.kind] or "Unknown",zone[i.loc].."  /  "..A.Age(i.loc=="bank" and c.bankAt or c.itemsAt or c.seen)}
+    local label=kindName[i.kind] or "Unknown"
+    if i.id and i.pvpLevel and not A.Season.catalog[i.id] then
+        if i.kind=="conquest" then label="Conquest equivalent"
+        elseif i.kind=="honor" or i.kind=="bloody" then label="Honor / Bloody Tokens equivalent" end
+    end
+    local t={i.link or i.name or "Item",label,zone[i.loc].."  /  "..A.Age(i.loc=="bank" and c.bankAt or c.itemsAt or c.seen)}
     t[#t+1]="Item level: "..(i.ilvl or "?").."   /   PvP scaling: "..(i.pvpLevel or "Unconfirmed")
     if not i.ilvl then
         t[#t+1]=i.loc=="bank" and "Reopen this character's bank to refresh." or "Log in on this character to refresh."
     end
     if i.id then t[#t+1]="Item "..i.id end
+    if i.originalID then
+        local origin=kindName[A.Season.catalog[i.originalID]]
+        t[#t+1]="Catalyst source   Item "..i.originalID..(origin and " ("..origin..")" or "")
+    end
     if i.weapon then t[#t+1]=weaponNames[i.weapon] end
     if i.source then t[#t+1]=i.source end
     if i.unique then t[#t+1]="Unique group "..i.unique.."   limit "..(i.uniqueLimit or 1) end
-    if i.socket then t[#t+1]="Socket: "..socketLabel(i) end
+    if i.socket=="pve" or i.socket=="none" then
+        if A.db.prefs.checkSockets then
+            t[#t+1]=i.socket=="pve" and "Missing socket   Miasmic Jewelbinder" or "Missing socket   Venomous Jeweler's Setting"
+        end
+    elseif i.socket then t[#t+1]="Socket: "..socketLabel(i) end
     if i.kind=="unknown" then t[#t+1]="Automatic detection could not confirm the item type." end
     return table.concat(t,"\n")
 end
@@ -190,18 +248,25 @@ local function slotTip(r)
     end
     local missing={}
     if r.enchant=="missing" then missing[#missing+1]=r.slot==7 and "leg enhancement" or "enchant" end
-    if r.socket=="none" then missing[#missing+1]="socket and gem"
+    if r.socket=="none" then missing[#missing+1]="socket and gem (Venomous Jeweler's Setting)"
+    elseif r.socket=="pve" then missing[#missing+1]="socket and gem (Miasmic Jewelbinder)"
     elseif (r.empty or 0)>0 then missing[#missing+1]=r.empty==1 and "1 gem" or r.empty.." gems" end
     return paint("ffda65","Missing "..table.concat(missing,", ")..".")
 end
 local function rowTip(c,r,columns)
-    local t={A.SlotNames[r.slot].."  /  "..modes[r.target],slotTip(r),modeHelp[r.target]}
+    local t={A.SlotNames[r.slot].."  /  "..modes[shownTarget(r)],slotTip(r)}
+    if r.done then
+        t[#t+1]=modes[r.target].." target met   /   "..zone[r.best.loc].."   "..itemName(r.best)
+        t[#t+1]="Choose a purchase target to plan a new piece."
+    else
+        t[#t+1]=modeHelp[r.target]
+        if r.choice.replace then t[#t+1]="Waiting for a new piece. Existing copies are excluded." end
+    end
     if r.upgrade then
         t[#t+1]="Once you own Honor gear, this slot switches to Conquest."
         t[#t+1]="Conq Needed already includes the upgrade ("..(r.upgrade.price or "?").." CQ)."
     end
     if r.choice.pin then t[#t+1]="Pinned: "..(r.done and itemName(r.best) or "Item unavailable") end
-    if r.choice.replace and r.target~="replacement" then t[#t+1]="Current candidates excluded." end
     if r.weapon then t[#t+1]=weaponNames[r.targetID and "dualTwo" or r.weapon] end
     if r.slot==13 or r.slot==14 then
         t[#t+1]="Default price: "..(r.slot==13 and "Medallion" or "Insignia")..". Override for a different trinket."
@@ -244,27 +309,25 @@ local function pinMenu(c,r,shown,b)
     UI:Menu(A.SlotNames[r.slot].."  /  Items",entries,b)
 end
 
-local function editTarget(c,r,b)
+function A.EditGearTarget(owner,c,r,b)
     local entries={}
+    local current=shownTarget(r)
     for _,target in ipairs(targets) do
-        local function selectTarget()
-            local mode=target=="replacement" and "conquest" or target
-            local choice={mode=mode}
-            if mode~="keep" then
-                if r.choice.weapon~="dualTwo" or mode=="conquest" then choice.weapon=r.choice.weapon end
-                if mode==r.mode or (mode=="conquest" and r.mode=="auto") then choice.cost=r.choice.cost end
-                if mode=="honor" and r.upgrade then choice.cost=r.choice.honorCost end
-            end
-            if target=="replacement" then
-                -- Snapshot instance IDs, so a new copy of the same item still counts.
-                choice.replace={}
-                for _,i in ipairs(r.candidates) do choice.replace[i.uid]=true end
-            end
-            commit(c,r.slot,choice)
+        local help=modeHelp[target]
+        if target=="keep" and r.done then
+            help="Your target is met. Keep the current plan."
+        elseif target~="keep" and A.PurchaseChoice(r,target).replace then
+            help=help.."\nPlan a new piece. Matching items you already own will not count."
         end
-        entries[#entries+1]={A.Checked(r.target==target)..modes[target],selectTarget,modeHelp[target]}
+        local function selectTarget()
+            local row=A.GetPlan(c).rows[r.slot]
+            if target=="keep" and row.done then return end
+            commit(c,r.slot,A.PurchaseChoice(row,target))
+        end
+        entries[#entries+1]={A.Checked(current==target)..modes[target],selectTarget,help}
     end
-    UI:Menu(A.SlotNames[r.slot].."  /  Target",entries,b)
+    owner:Menu(A.SlotNames[r.slot].."  /  Target",entries,b)
+    owner.menu:SetClampedToScreen(true)
 end
 
 local function editCost(c,r,b)
@@ -277,7 +340,7 @@ local function editCost(c,r,b)
         choice[field]=value
         commit(c,slot,choice)
     end
-    local label=r.target=="craft" and "Heraldry units" or r.target=="replacement" and "Conquest" or modes[r.target]
+    local label=r.target=="craft" and "Heraldry units" or modes[r.target]
     local function override()
         -- Adjusting the starter price must not freeze the slot on Honor or
         -- carry the override into its future Conquest cost.
@@ -291,7 +354,7 @@ local function editCost(c,r,b)
         for _,weapon in ipairs({"one","caster"}) do
             entries[#entries+1]={A.Checked(r.weapon==weapon)..weaponNames[weapon],function() change("weapon",weapon) end}
         end
-    elseif slot>=16 and A.GetPlan(c).setup=="titan" and (r.target=="conquest" or r.target=="replacement") then
+    elseif slot>=16 and A.GetPlan(c).setup=="titan" and r.target=="conquest" then
         entries[#entries+1]={A.Checked(r.choice.weapon=="dualTwo").."Fury Battleaxe",function()
             change("weapon",r.choice.weapon~="dualTwo" and "dualTwo" or nil)
         end,"Fury Battleaxe\nUse one token for this specific Conquest model. Other two-handers use the standard cost."}
@@ -329,7 +392,7 @@ A.GearColumns={
     gearColumn("item","Item name","The equipped or best owned item, based on the selected gear view.",0,0),
     gearColumn("wearing","Equipped status","Whether the best owned item is currently worn. Only available in Best owned.",86,68),
     gearColumn("level","Item level","Item level and verified PvP scaling when space permits.",84,41),
-    gearColumn("target","Target","Click a target in Gear to change it. Right-click to restore the default.",150,122),
+    gearColumn("target","Target","Keep means no purchase is needed. Choose a target to plan a new piece. Right-click to restore the default.",130,108),
     gearColumn("cost","Cost","Price before shared credits and balances. Click a cost in Gear to override it.",107,85),
     gearColumn("enchant","Enchant","Permanent enhancements, including leg kits, spellthread and runeforges.",94,74),
     gearColumn("socket","Socket","Gems and sockets on the selected item. Totals always use equipped gear.",102,85),
@@ -375,15 +438,19 @@ local function gearLayout(ui,space,narrow,best)
     return columns
 end
 
-function UI:Gear(c)
-    local p=A.GetPlan(c)
-    local s,space=p.sockets,self.w-22
-    local narrow=space<900
+function UI:GearToolbar(c,p)
     self:Control(11,44,56,25,"Back",false,function() self:Switch(self.lastView or "Overview") end)
-    self:Control(70,44,space-413,25,A.CharName(c).."   "..(c.specName or "?").."   v",false,
+    self:Control(70,44,self.w-435,25,A.CharName(c).."   "..(c.specName or "?").."   v",false,
         function(_,b) chooseCharacter(c,b) end,A.CharTip(c),false,"gearAlt")
     self:Control(self.w-361,44,114,25,c.perSpec and "Per spec" or "Character",not not c.perSpec,
-        function() if c.spec then c.perSpec=not c.perSpec A.Invalidate(c) end end,
+        function()
+            if not c.spec then return end
+            self:CloseMenu()
+            c.perSpec=not c.perSpec
+            A.Invalidate(c)
+            self.offset=0
+            self:Draw()
+        end,
         "Plan scope\nToggle between a shared character plan and a separate plan for the last recorded spec. New spec plans copy the character plan.")
     local weapons=setupNames[p.setup] or "Unknown"
     if (A.Choices(c).setup or "auto")=="auto" then weapons="Auto ("..weapons..")" end
@@ -394,26 +461,46 @@ function UI:Gear(c)
         warn and "edit" or "bar",function()
             if c.review then UI:Menu("Season review",{{"I have checked this plan for the new season",function() c.review=nil end}}) end
         end,A.CharTip(c)..issues(p))
+end
 
-    local w=space/6
+function UI:Gear(c)
+    local p=A.GetPlan(c)
+    local s,space=p.sockets,self.w-22
+    local narrow=space<900
+    self:GearToolbar(c,p)
+    local planWidth=math.max(188,math.floor(space/6))
+    local w=(space-planWidth)/6
+    local font=w<130 and "GameFontHighlightSmall" or nil
     local pvp=c.ilvlPvp and math.floor(c.ilvlPvp) or "?"
-    self:Cell(11,75,w,28,paint(C.aqua,"PvP iLvl "..pvp),"head",nil,function() return A.LevelTip(c) end)
-    self:Cell(11+w,75,w,28,c.items and (narrow and "CQ " or "Conq Gear ")..p.owned.."/"..p.slots or "CQ ?","head",nil,A.OwnershipTip(c,p))
+    self:Cell(11,75,w,28,paint(C.aqua,"PvP iLvl "..pvp),"head",nil,function() return A.LevelTip(c) end,nil,font)
+    self:Cell(11+w,75,w,28,c.items and (narrow and "CQ " or "Conq Gear ")..p.owned.."/"..p.slots or "CQ ?","head",nil,A.OwnershipTip(c,p),nil,font)
     self:Meter(p.owned,p.slots)
-    self:Cell(11+2*w,75,w,28,"Plan "..p.finished.."/"..p.targets,"head",nil,A.OwnershipTip(c,p))
+    self:Cell(11+2*w,75,w,28,"Target "..p.finished.."/"..p.targets,"head",nil,targetTip(p),nil,font)
     self:Meter(p.finished,p.targets)
+    local planLabel,planTip=planButton(c,p)
+    self:Control(11+3*w,75,planWidth,28,planLabel,false,function() self:OpenPlan(c.guid) end,planTip,false,"gearPlan")
     for i,key in ipairs({"conquest","bloody","honor"}) do
         local title=({"Conquest","Bloody Tokens","Honor"})[i]
         local label=narrow and ({"CQ","BT","Honor"})[i] or ({"Conq Needed","BT Needed","Honor Needed"})[i]
-        self:Cell(11+(i+2)*w,75,w,28,label.." "..A.Net(p[key]),"head",nil,
-            function() return A.WalletTip(title,p,key) end)
+        self:Cell(11+planWidth+(i+2)*w,75,w,28,label.." "..A.Net(p[key]),"head",nil,
+            function() return A.WalletTip(title,p,key) end,nil,font)
     end
     local best=A.db.prefs.gearView=="best"
-    local summary=(best and "Equipped    " or "").."Armour "..s.socketed.."/"..s.settingSlots.." socketed   ·   "..s.missing.." missing   ·   "..s.owned.." held   ·   "..
-        paint(C.gold,s.buy.." to buy"..(s.partial and "?" or ""))..
-        (narrow and "" or "   ·   "..s.deferred.." deferred").."     |     "..gemSummary(s).."   ·   "..
-        paint(s.empty>0 and C.gold or C.dim,s.empty.." unsocketed")
-    self:Cell(11,104,space,24,A.Icon(A.SettingIcon())..summary,"odd",nil,function() return A.SocketTip(p) end,nil,"GameFontHighlightSmall")
+    local summary=(best and "Equipped    " or "").."Armour "..s.socketed.."/"..s.settingSlots.." socketed"
+    if p.checkSockets then
+        if not narrow then
+            summary=summary.."   ·   PvP Settings   "..s.missing.." missing   ·   "..s.owned.." held"
+        end
+        local cost=narrow and (s.buy==1 and " Setting to buy" or " Settings to buy") or " to buy"
+        summary=A.Icon(A.SettingIcon())..summary.."   ·   "..paint(C.gold,s.buy..cost..(s.partial and "?" or ""))
+        if s.jewelbinders>0 then
+            local name=narrow and "Jewelbinder" or "Miasmic Jewelbinder"
+            summary=summary.."   ·   "..paint(C.gold,s.jewelbinders.." "..name..(s.jewelbinders==1 and "" or "s"))
+        end
+        if not narrow and s.deferred>0 then summary=summary.."   ·   "..s.deferred.." deferred" end
+    end
+    summary=summary.."     |     "..gemSummary(s).."   ·   "..paint(s.empty>0 and C.gold or C.dim,s.empty.." unsocketed")
+    self:Cell(11,104,space,24,summary,"odd",nil,function() return A.SocketTip(p) end,nil,"GameFontHighlightSmall")
     local columns=gearLayout(self,space,narrow,best)
 
     local first,last=self:Range(p.slots,math.floor((self.h-191)/23))
@@ -433,7 +520,7 @@ function UI:Gear(c)
                 commit(c,slot,nil)
                 self:Draw()
             else
-                editTarget(c,r,b)
+                A.EditGearTarget(self,c,r,b)
             end
         end
         local function tooltip() return rowTip(c,r,columns) end
@@ -456,7 +543,7 @@ function UI:Gear(c)
             cell("wearing",status,nil,i and location or nil)
         end
         cell("level",itemLevels(i,narrow),nil,i and info or nil)
-        cell("target",paint(C.aqua,modes[r.target]),open,tooltip,nil,not narrow and "GameFontHighlight" or nil)
+        cell("target",paint(C.aqua,modes[shownTarget(r)]),open,tooltip,nil,not narrow and "GameFontHighlight" or nil)
         local function cost(_,b) editCost(c,r,b) end
         cell("cost",rowCost(r),r.mode~="keep" and r.mode~="ignore" and cost or nil,tooltip)
         cell("enchant",enchantText(details.enchant),nil,

@@ -70,12 +70,14 @@ function methods:GetHeight() return self.h end
 function methods:GetCenter() return 600,400 end
 function methods:GetFrameLevel() return 2 end
 function methods:SetPoint(point,x,y,dx,dy)
+    self.anchor={point,x,y,dx,dy}
     if point=="CENTER" and x==Minimap then self.mapX,self.mapY=dx,dy end
     if point=="TOPLEFT" then
         self.leftOffset=type(x)=="number" and x or dx or 0
     end
     if type(x)=="number" then self.x,self.y=x,-y end
 end
+function methods:GetPoint() return unpack(self.anchor or {}) end
 function methods:GetLeft() return self.x or 0 end
 function methods:GetTop() return 900-(self.y or 0) end
 function methods:GetBottom() return self:GetTop()-self.h end
@@ -220,8 +222,15 @@ do
     combat=true
     mapButton.scripts.OnClick(mapButton,"LeftButton")
     mapButton.scripts.OnClick(mapButton,"RightButton")
-    assert(not A.UI.frame and not canvas.shown)
+    SlashCmdList.PVPALTTRACKER("plan")
+    assert(not A.UI.frame and not canvas.shown and not A.UI.planPopup)
     combat=false
+    SlashCmdList.PVPALTTRACKER(" PLAN ")
+    local popup=assert(A.UI.planPopup)
+    assert(not A.UI.frame and popup.frame.shown and popup.c.guid==A.current)
+    assert(popup.frame.parent==UIParent and popup.frame==PvPAltTrackerPlan)
+    A.UI:ClosePlan()
+    assert(not popup.frame.shown)
     mapButton.scripts.OnClick(mapButton,"LeftButton")
     assert(A.UI.frame.shown)
     mapButton.scripts.OnClick(mapButton,"LeftButton")
@@ -247,6 +256,47 @@ local c=db.chars["Player-1"]
 assert(c.spec==64 and c.season=="11:2" and scans==1)
 assert(c.ratings.two.value==101 and c.ratings.blitz.value==909)
 assert(c.ilvl==331.8 and c.ilvlPvp==344)
+-- A rewards update alone should resolve the visible Blitz cell when the
+-- bracket has no daily flag, without changing ratings or the 10v10 daily.
+do
+    local saved, rbg = c.daily.blitz, c.daily.rbg
+    local column,overview
+    for _,col in ipairs(A.Dailies) do
+        if col.id=="d_blitz" then column=col end
+    end
+    for _,col in ipairs(A.Overview) do
+        if col.id=="daily" then overview=col end
+    end
+    -- Recreate a saved Daily Wins row with only the Blitz flag unresolved.
+    local cells={}
+    for _,queue in ipairs(A.Queues) do cells[queue.key]={status="available"} end
+    local function summary()
+        cells.blitz=c.daily.blitz
+        return overview.read({c={daily=cells},daily=A.Summary(A.Queues,cells)})
+    end
+    c.daily.blitz={status="unknown",source="No flag"}
+    assert(summary():find("1?",1,true))
+    local amount=15000
+    C_CurrencyInfo.GetBasicCurrencyInfo=function(id,raw)
+        if id==1602 then return {displayAmount=raw/100} end
+    end
+    C_PvP.GetRatedSoloRBGRewards=function() return 0,0,nil,{{id=1602,quantity=amount}} end
+    event("PVP_REWARDS_UPDATE") flush()
+    local text,tip,_,fill=column.read({c=c})
+    assert(text=="Open" and fill=="statusYellow" and tip():find("150 Conquest",1,true))
+    assert(summary():find("0/9",1,true) and not summary():find("?",1,true))
+    amount=10000
+    event("PVP_REWARDS_UPDATE") flush()
+    text,tip,_,fill=column.read({c=c})
+    assert(text=="Done" and fill=="statusGreen" and tip():find("C_PvP.GetRatedSoloRBGRewards",1,true))
+    assert(summary():find("1/9",1,true) and not summary():find("?",1,true))
+    local before=c.daily.blitz
+    assert(A.RatedDebug():find("Blitz CQ preview=100 (raw 10000)",1,true))
+    assert(c.daily.blitz==before and c.daily.rbg==rbg and c.ratings.blitz.value==909)
+    c.daily.blitz=saved
+    C_PvP.GetRatedSoloRBGRewards=nil
+    C_CurrencyInfo.GetBasicCurrencyInfo=nil
+end
 event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
 assert(scans==1)
 event("BANKFRAME_OPENED") flush()
@@ -280,6 +330,9 @@ event("ITEM_UPGRADE_MASTER_UPDATE") flush()
 assert(scans==beforeGems+4)
 event("ENCHANT_SPELL_COMPLETED",true) event("ITEM_CHANGED","old","new") flush()
 assert(scans==beforeGems+5,"Changing an enchant must refresh the inventory once")
+function GetAverageItemLevel() return 337,332.4,343.2 end
+event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
+assert(c.ilvlPvp==343.2 and scans==beforeGems+6,"A PvP-only change should rescan the item links")
 GetAverageItemLevel=originalLevel
 event("PLAYER_AVG_ITEM_LEVEL_UPDATE") flush()
 local ui=A.UI
@@ -346,6 +399,61 @@ local function find(fragment,menu)
     end
     error("Missing "..fragment)
 end
+local function planCell(fragment)
+    for _,b in ipairs(ui.planPopup.pool) do
+        if b.shown and b.label.value:find(fragment,1,true) then return b end
+    end
+    error("Missing Plan cell "..fragment)
+end
+local function gearPlan(slot,price)
+    local button=assert(ui.controls[ui.theme.."/gearPlan"])
+    assert(button.shown and button.action)
+    if slot then
+        local text=button.value or button.label.value
+        local expected=A.Paint(A.Colors.text,"Next: "..slot.." ")..A.Paint(A.Colors.gold,price.." CQ")
+        assert(text:find(expected,1,true),text)
+    end
+    return button
+end
+local function planButton(id)
+    local p=ui.planPopup
+    local b=p.controls[p.theme.."/"..id]
+    assert(b and b.shown and b.enabled~=false,id)
+    return b
+end
+local function checkPopup()
+    local p=ui.planPopup
+    assert(p.frame.shown and p.frame.parent==UIParent and p.frame~=ui.frame)
+    assert(p.frame.w<=UIParent.w and p.frame.h<=UIParent.h)
+    local function bounds(b)
+        assert(b.y>=0 and b.y+b.h<=p.frame.h and b.x>=0 and b.x+b.w<=p.frame.w+.1)
+    end
+    for i,b in ipairs(p.pool) do
+        bounds(b)
+        assert(b.shown and b.parent==p.frame)
+        for j=1,i-1 do
+            local prev=p.pool[j]
+            if b.y==prev.y then
+                assert(prev.x+prev.w<=b.x+.1 or b.x+b.w<=prev.x+.1,"Plan columns overlap: "..b.label.value)
+            end
+        end
+        if b.tip then b.scripts.OnEnter(b) b.scripts.OnLeave(b) end
+    end
+    for _,b in pairs(p.controls) do
+        if b.shown then
+            bounds(b)
+            for _,cell in ipairs(p.pool) do
+                assert(cell.x+cell.w<=b.x+.1 or b.x+b.w<=cell.x+.1 or cell.y+cell.h<=b.y+.1 or b.y+b.h<=cell.y+.1,
+                    "Plan control covers cell "..cell.label.value)
+            end
+            for _,other in pairs(p.controls) do
+                if other~=b and other.shown and other.y==b.y then
+                    assert(other.x+other.w<=b.x+.1 or b.x+b.w<=other.x+.1,"Plan controls overlap")
+                end
+            end
+        end
+    end
+end
 local function checkActivityButtons()
     local main=find("Overview")
     local daily,weekly=find("Daily Wins"),find("Weekly Activities")
@@ -353,6 +461,90 @@ local function checkActivityButtons()
     assert(daily.x+daily.w<=weekly.x,"Daily Wins should precede Weekly Activities")
     local midpoint=(daily.x+weekly.x+weekly.w)/2
     assert(math.abs(midpoint-ui.w/2)<=2,"Activity controls should be centred")
+end
+-- Merchant sessions are independent of opening Gear or the tracker itself.
+do
+    local p=ui.planPopup
+    local oldGUID=UnitGUID
+    local npc,stock,prices="Creature-0-1-2-3-12345-FF",{123,456},{}
+    function UnitGUID(unit) if unit=="npc" then return npc end return oldGUID(unit) end
+    MerchantFrame=CreateFrame()
+    MerchantFrame:SetSize(380,480)
+    MerchantFrame:SetPoint("TOPLEFT",20,-100)
+    function GetMerchantNumItems() return #stock end
+    function GetMerchantItemID(index) return stock[index] end
+    C_MerchantFrame={GetMerchantCurrencies=function() return prices end}
+    local function merchant(show)
+        event(show and "MERCHANT_SHOW" or "MERCHANT_CLOSED")
+        flush()
+    end
+    assert(db.prefs.vendorPlan and not ui.frame.shown and not p.frame.shown)
+    merchant(true)
+    assert(not p.frame.shown,"Ordinary merchants should not open Plan")
+    stock[3]=270563
+    event("MERCHANT_UPDATE") event("MERCHANT_FILTER_ITEM_UPDATE") flush()
+    assert(p.vendor and p.frame.shown and p.c==c and not ui.frame.shown)
+    assert(p.frame.anchor[1]=="TOPLEFT" and p.frame.anchor[4]>=400)
+    checkPopup()
+    ui:ClosePlan()
+    event("MERCHANT_UPDATE") flush()
+    assert(not p.frame.shown,"Do not reopen after manual dismissal")
+    merchant(false)
+    stock={}
+    local savedSecret,restricted=issecretvalue,{}
+    issecretvalue=function(value) return rawequal(value,restricted) end
+    npc,stock=restricted,{255262,253307,237901,restricted}
+    merchant(true)
+    assert(not p.frame.shown,"Old gear and non-exclusive crafting materials are not sufficient")
+    GetMerchantItemLink=function(i) if i==4 then return "|Hitem:275385::::::::|h[Heraldry]|h" end end
+    event("MERCHANT_FILTER_ITEM_UPDATE") flush()
+    assert(p.vendor and p.c==c)
+    merchant(false)
+    stock,issecretvalue,GetMerchantItemLink={},savedSecret,nil
+    npc="Creature-0-1-2-3-243220-FF"
+    merchant(true)
+    assert(p.vendor and p.frame.shown)
+    merchant(false)
+    assert(not p.frame.shown and p.frame.anchor[1]=="CENTER")
+    -- Do not replace a manually opened plan or close it with the merchant.
+    A.Command("plan")
+    merchant(true) merchant(false)
+    assert(p.frame.shown and not p.vendor)
+    ui:ClosePlan()
+    event("MERCHANT_SHOW") event("MERCHANT_CLOSED") flush()
+    assert(not p.frame.shown,"A queued open outlived the merchant")
+    npc=nil
+    MerchantFrame:SetPoint("TOPLEFT",1200,-70)
+    for _,id in ipairs({1602,1792,2123}) do
+        prices={id}
+        merchant(true)
+        assert(p.frame.shown and p.frame.anchor[4]+p.frame.w<1200)
+        merchant(false)
+        assert(not p.frame.shown)
+    end
+    combat=true
+    merchant(true)
+    assert(not p.frame.shown)
+    combat=false
+    event("PLAYER_REGEN_ENABLED") flush()
+    assert(p.vendor)
+    click(planButton("buildOrder"))
+    click(planButton("quick1"))
+    merchant(false)
+    assert(p.frame.shown and p.draft[1]==1 and not p.vendor,"Protect drafts when leaving a merchant")
+    ui:ClosePlan()
+    ui:Settings()
+    option("Gear")
+    assert(canvas.controls.vendorPlan.checked)
+    option("vendorPlan") closeOptions()
+    assert(not db.prefs.vendorPlan and not A.Database({prefs=A.Copy(db.prefs)}).prefs.vendorPlan)
+    merchant(true) merchant(false)
+    assert(not p.frame.shown)
+    ui:Settings()
+    option("Gear") option("vendorPlan") option("General") closeOptions()
+    assert(db.prefs.vendorPlan)
+    UnitGUID=oldGUID
+    MerchantFrame,C_MerchantFrame,GetMerchantItemID,GetMerchantNumItems=nil,nil,nil,nil
 end
 A.Command("") check()
 assert(ui.theme=="PvPAT" and db.prefs.theme=="PvPAT" and ui.shell.template=="BackdropTemplate")
@@ -436,6 +628,19 @@ do
     click(find("Back"))
     click(find("Pinnedalt"))
     assert(ui.view=="Gear" and ui.guid==favourite.guid,"Clicking a row should inspect that alt")
+    click(gearPlan()) check() checkPopup()
+    local popup=ui.planPopup
+    assert(ui.view=="Gear" and popup.c==favourite and planCell("Conq to next item"))
+    popup.shell.CloseButton.scripts.OnClick()
+    assert(not popup.frame.shown and ui.view=="Gear" and ui.guid==favourite.guid)
+    click(find("Back"))
+    assert(not pcall(find,"Plan"),"Plan should not be a main navigation tab")
+    click(find("Pinnedalt"),"RightButton") click(find("Open purchase plan",true))
+    assert(ui.view=="Overview" and popup.c==favourite)
+    SlashCmdList.PVPALTTRACKER("plan")
+    assert(ui.frame.shown and popup.frame.shown and ui.view=="Overview" and popup.c==c)
+    click(planButton("Gear"))
+    assert(ui.view=="Gear" and ui.guid==c.guid and not popup.frame.shown)
     click(find("Back"))
     click(find("Gear"))
     assert(ui.guid==c.guid,"Opening Gear again should return to the logged-in character")
@@ -455,11 +660,19 @@ assert(#chat>10)
 A.Command("demo")
 assert(A.db~=db and #A.Roster(A.db)==24)
 local demo=A.db
+do
+    C_MerchantFrame={GetMerchantCurrencies=function() return {1602} end}
+    event("MERCHANT_SHOW") flush()
+    assert(not ui.planPopup.frame.shown,"Live vendors must not open a demo plan")
+    event("MERCHANT_CLOSED")
+    C_MerchantFrame=nil
+end
 assert(demo.prefs.gearView=="best")
 assert(demo.prefs.minimapAngle==db.prefs.minimapAngle)
 mapButton.scripts.OnClick(mapButton,"RightButton")
 option("minimap") closeOptions()
 assert(not mapButton.shown and not db.prefs.hideMinimap)
+assert(demo.chars["demo-12"].name=="Zephyr" and A.GetPlan(demo.chars["demo-12"]).sockets.jewelbinders==1)
 local example=A.GetPlan(demo.chars["demo-1"])
 assert(example.heraldry.buy==6 and example.conquest.cost==1050 and example.conquest.net==625)
 assert(example.owned==example.slots and example.finished==example.targets-1)
@@ -482,6 +695,17 @@ local function gearRow(y,expectedCount)
 end
 local function plainText(b)
     return (b.label.value:gsub("|cff%x%x%x%x%x%x",""):gsub("|r",""))
+end
+do
+    local function checkPrice(currency,price,row,expected)
+        local label=A.NextPurchaseLabel({slot=16,currency=currency,cost=price,row=row})
+        assert(plainText({label={value=label}})=="Next: Main hand "..expected)
+        assert(not label:find("|cff"..A.Colors.gold,1,true))
+    end
+    checkPrice("honor",1750,{},"1750 Honor")
+    checkPrice("bloody",875,{},"875 BT")
+    checkPrice("conquest",0,{credit=875,tokens=1},"1 token")
+    checkPrice("conquest",0,{credit=1750,tokens=2},"2 tokens")
 end
 local function checkStatusColor(cell,expected)
     local color=assert(cell.fill.color)
@@ -506,7 +730,8 @@ local function checkGearLevels(width)
     local levelHeader=compact and "iLvl" or "iLvl / PvP"
     assert(table.concat(labels,",")=="Slot,"..itemHeaders..","..levelHeader..",Target,Cost,Enchant,Socket")
     assert(headers[1].tip:find("Equipped gear",1,true))
-    assert(plainText(head[level+1])=="Conquest" and plainText(head[level+2])=="Ready")
+    assert(plainText(head[level+1])=="Keep" and plainText(head[level+2])=="Ready")
+    assert(head[level+1].tip():find("Conquest target met",1,true))
     assert(plainText(head[level+3])=="Enchanted" and plainText(head[level+4])=="Gemmed")
     assert(head[level+3].tip():find("Permanent enchant applied",1,true))
     if best then assert(plainText(head[3])=="Yes" and head[3].tip():find("Equipped in Head",1,true)) end
@@ -554,7 +779,7 @@ end
 for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
     demo.prefs.theme=theme
     -- Check the narrow-control and logo transitions on both sides, including odd widths.
-    for _,width in ipairs({811,812,1090,1091,1092}) do
+    for _,width in ipairs({652,811,812,1090,1091,1092}) do
         ui.frame:SetSize(width,530)
         ui:Switch("Activities")
         check()
@@ -613,16 +838,240 @@ for _,theme in ipairs({"PvPAT","EllesmereUI","Blizzard"}) do
         for _,row in ipairs(A.Roster(demo)) do
             ui:Switch("Gear",row.c.guid) check()
             if row.c.guid=="demo-1" then
+                local target,button=find("Target 15/16"),gearPlan("Main hand",1050)
+                assert(not target.action and target.x+target.w<=button.x)
+                if size[1]>=922 then assert(button.x+button.w<=find("Conq Needed").x) end
+                assert(button.tip:find("To earn   625 CQ",1,true))
+                assert(not pcall(find,"Plan 15/16"))
                 checkGearLevels(size[1])
                 demo.prefs.gearView="equipped"
                 ui:Draw() check() checkGearLevels(size[1])
                 demo.prefs.gearView="best"
                 ui:Draw() check()
             end
+            if row.c.guid=="demo-12" then
+                local socket=gearRow(155)[8]
+                assert(plainText(socket)=="Jewelbinder" and socket.tip():find("Miasmic Jewelbinder",1,true))
+                checkStatusColor(socket,"red")
+            end
             ui:Scroll(-10) check()
+            local offset=ui.offset
+            click(gearPlan()) check() checkPopup()
+            local p=ui.planPopup
+            assert(ui.view=="Gear" and p.c==row.c and p.theme==theme)
+            if row.c.guid=="demo-1" then
+                local heading=planCell("Next: Main hand ")
+                assert(plainText(heading)=="Next: Main hand 1050 CQ")
+                assert(heading.label.value:find(A.Paint(A.Colors.gold,"1050 CQ"),1,true))
+                assert(planCell("Conq held").label.value:find(A.Paint(A.Colors.gold,425),1,true))
+                assert(heading.tip:find("Main hand  /  Crafted",1,true))
+                local costCell
+                for _,cell in ipairs(p.pool) do
+                    if cell.shown and plainText(cell)=="1050 CQ" then costCell=cell end
+                end
+                assert(costCell and costCell.label.value==A.Paint(A.Colors.gold,"1050 CQ"))
+                local nextItem=planCell("Conq to next item")
+                assert(plainText(nextItem)=="Conq to next item   625")
+                assert(nextItem.tip:find("4 Heraldry",1,true) and planCell("1050 CQ") and planCell("625 CQ"))
+                assert(planCell("One purchase remaining") and not pcall(planCell,"Quick Target"))
+                assert(not planCell("Main hand|r").action and not pcall(planButton,"buildOrder"))
+                click(planCell("Crafted  v"))
+                assert(p.menu.shown and p.menu.buttons[5].shown)
+                assert(not p.menu.buttons[6] or not p.menu.buttons[6].shown)
+                p:CloseMenu()
+            elseif #p.list>1 then
+                click(planButton("buildOrder"))
+                assert(#p.draft==0 and not pcall(planButton,"Undo"))
+                checkPopup()
+                click(planButton("cancelOrder"))
+                assert(not p.draft)
+            end
+            if theme=="Blizzard" then p.shell.CloseButton.scripts.OnClick()
+            else click(planCell("X")) end
+            assert(not p.frame.shown and ui.offset==offset and ui.guid==row.c.guid)
         end
     end
     assert(ui.theme==theme)
+end
+-- Click, move, reserve and complete purchases through the real controls.
+do
+    local alt=A.Copy(demo.chars["demo-1"])
+    alt.guid,alt.name="order-test","Ordertest"
+    demo.chars[alt.guid]=alt
+    alt.choices={[1]={mode="craft"},[2]={mode="craft"},[16]={mode="craft"}}
+    alt.currency.cq.amount=100
+    local p=ui.planPopup
+    local function nextItem(slot,needed)
+        local title=planCell("Next: "..slot.." ")
+        assert(title.tip:find(slot.."  /  Crafted",1,true))
+        assert(plainText(planCell("Conq to next item"))=="Conq to next item   "..needed)
+        assert(A.Purchases(alt)[1].slot==({Head=1,Neck=2,["Main hand"]=16})[slot])
+        local cost=A.Purchases(alt)[1].cost
+        assert(gearPlan(slot,cost) and plainText(title)=="Next: "..slot.." "..cost.." CQ")
+    end
+    ui:Switch("Gear",alt.guid) check()
+    click(gearPlan("Head",175)) checkPopup()
+    nextItem("Head",75)
+    assert(planCell("Quick Target"))
+    local quick=planButton("quick2")
+    local x=quick.x
+    click(quick)
+    nextItem("Neck",0)
+    assert(planCell("Funded") and planCell("3 Heraldry") and quick.x==x)
+    click(planButton("Undo"))
+    nextItem("Head",75)
+    assert(not alt.choices.order)
+    click(planButton("Weapons first"))
+    nextItem("Main hand",950)
+    click(planButton("Tier first"))
+    nextItem("Head",75)
+    assert(p.list[2].slot==16)
+    click(planButton("Undo"))
+    nextItem("Main hand",950)
+    click(planButton("Undo"))
+    nextItem("Head",75)
+    click(planButton("buildOrder"))
+    click(planButton("quick1"))
+    assert(p.draft[1]==1 and #p.history==0 and planButton("quick1"))
+    click(planButton("quick2"))
+    click(planButton("quick1")) -- Removing an earlier pick renumbers the rest.
+    assert(#p.draft==1 and p.draft[1]==2 and p.list[1].slot==2 and not alt.choices.order)
+    click(planButton("cancelOrder"))
+    assert(not p.draft and planButton("quick1") and #p.history==0)
+    nextItem("Head",75)
+    click(planButton("buildOrder"))
+    click(planButton("quick16"))
+    assert(p.draft[1]==16 and planCell("1/3 picked"))
+    assert(plainText(planCell("Conq to next item"))=="Conq to next item   950")
+    assert(gearPlan("Head",175) and not alt.choices.order,"Draft must not change saved purchases")
+    click(planCell("Neck|r"))
+    assert(#p.draft==2 and p.list[2].slot==2 and not alt.choices.order)
+    click(planButton("saveOrder"))
+    assert(not p.draft and p.list[1].slot==16 and p.list[2].slot==2 and p.list[3].slot==1)
+    nextItem("Main hand",950)
+    click(planButton("Undo"))
+    assert(not alt.choices.order and p.list[1].slot==1 and #p.history==0)
+    click(planButton("Weapons first"))
+    click(planButton("Reset order"))
+    nextItem("Head",75)
+    click(planCell("Neck|r"))
+    assert(p.selected==2 and not (ui.menu and ui.menu.shown))
+    click(planCell("Head|r"))
+    assert(not p.selected)
+    nextItem("Neck",0)
+    click(planCell("Down"))
+    nextItem("Head",75)
+    click(planCell("Up"))
+    nextItem("Neck",0)
+    click(planCell("Main hand|r"),"RightButton")
+    nextItem("Main hand",950)
+    click(planButton("Gear"))
+    assert(not p.frame.shown and ui.view=="Gear" and ui.guid==alt.guid)
+    click(gearPlan("Main hand",1050))
+    nextItem("Main hand",950)
+    click(find("Character"))
+    assert(alt.perSpec)
+    click(planButton("Reset order"))
+    nextItem("Head",75)
+    click(planButton("Undo"))
+    nextItem("Main hand",950)
+    click(planButton("Reset order"))
+    click(find("Per spec"))
+    nextItem("Main hand",950)
+    assert(#p.history==0 and not demo.chars["demo-1"].choices.order and not c.choices.order)
+    click(planButton("Reset order"))
+    nextItem("Head",75)
+    assert(not alt.choices.order and alt.choices[1].mode=="craft")
+
+    local function drag(slot,to)
+        local b=planCell(slot.."|r")
+        local cursor=GetCursorPosition
+        GetCursorPosition=function()
+            local left=p.frame:GetLeft()
+            local top=p.frame:GetTop()-p.inset-p.rowTop
+            local scale=p.frame:GetEffectiveScale()
+            return (left+100)*scale,(top-(to-.5)*25)*scale
+        end
+        b.scripts.OnMouseDown(b)
+        b.scripts.OnDragStart(b)
+        assert(p.drag and p.selected==b.slotID)
+        b.scripts.OnEnter(b) -- No tooltip while dragging.
+        b.scripts.OnLeave(b)
+        p.frame.scripts.OnUpdate(p.frame,.05)
+        assert(p.guide.shown==(to>0 and to<=p.visible))
+        b.scripts.OnDragStop(b)
+        assert(not p.drag and not p.selected and not p.guide.shown and not p.frame.scripts.OnUpdate)
+        GetCursorPosition=cursor
+    end
+    drag("Head",0)
+    nextItem("Head",75)
+    drag("Main hand",1)
+    nextItem("Main hand",950)
+    drag("Main hand",3)
+    nextItem("Head",75)
+    click(planButton("quick2"))
+    nextItem("Neck",0)
+    click(planCell("Head|r"))
+    assert(p.selected==1)
+    alt.choices={}
+    A.Invalidate(alt) ui:Draw() check()
+    assert(not p.selected and planCell("All gear targets met") and find("Plan Complete"))
+    assert(not pcall(planCell,"Conq to next item") and not quick.shown)
+    -- A converted piece on an offline alt updates Gear and an open Plan
+    -- together. No additional starter item or currency should be reserved.
+    local boots=A.GetPlan(alt).rows[8].equipped
+    boots.id,boots.name=271503,"Calamitous Echo's Volcanic Stompers"
+    boots.kind,boots.pvpLevel="unknown",331
+    A.UpgradeItemScaling(alt)
+    A.Invalidate(alt) ui:Draw() check()
+    assert(gearPlan("Feet",700) and planCell("Next: Feet ").tip:find("Feet  /  Conquest",1,true))
+    ui:Scroll(-20)
+    assert(find(boots.name).tip():find("Honor / Bloody Tokens equivalent",1,true))
+    boots.kind,boots.pvpLevel="unknown",344
+    A.UpgradeItemScaling(alt)
+    A.Invalidate(alt) ui:Draw() check()
+    assert(find(boots.name).tip():find("Conquest equivalent",1,true))
+    assert(planCell("All gear targets met") and find("Plan Complete"))
+    alt.items=nil
+    A.Invalidate(alt) ui:Draw() check()
+    assert(planCell("Waiting for an inventory scan") and find("Plan Pending"))
+    alt.items={}
+    alt.choices.setup="titan"
+    A.Invalidate(alt)
+    local width,height=UIParent:GetSize()
+    for _,size in ipairs({{652,392},{704,550},{1236,900}}) do
+        UIParent:SetSize(unpack(size))
+        ui:Draw() checkPopup()
+        if size[2]<600 then
+            assert(p.maxOffset>0)
+            p.frame.scripts.OnMouseWheel(p.frame,-20) checkPopup()
+            assert(p.offset==p.maxOffset)
+        end
+    end
+    UIParent:SetSize(width,height)
+    ui:Draw()
+    click(planCell("Off hand|r"),"RightButton")
+    assert(p.offset==0 and A.Purchases(alt)[1].slot==17)
+    assert(plainText(planCell("Conq to next item"))=="Conq to next item   0")
+    assert(planCell("To earn   0 Honor"))
+    assert(plainText(planCell("Next: Off hand ")):match(" Honor$"))
+    click(planButton("buildOrder"))
+    click(planButton("quick1"))
+    click(planButton("quick2"))
+    assert(#p.draft==2)
+    alt.choices[2]={mode="keep"}
+    A.Invalidate(alt) ui:Draw()
+    assert(#p.draft==1 and p.draft[1]==1 and not pcall(planButton,"quick2"))
+    click(planButton("cancelOrder"))
+    local first=p.list[1].slot
+    click(planCell("Honor  v"))
+    assert(p.menu.shown and p.menu.buttons[2].label.value:find("Conquest",1,true))
+    click(p.menu.buttons[2])
+    assert(not p.menu.shown and alt.choices[first].mode=="conquest")
+    assert(p.list[1].row.target=="conquest" and A.GetPlan(alt).rows[first].target=="conquest")
+    ui:ClosePlan()
+    ui:Switch("Overview")
+    demo.chars[alt.guid]=nil
 end
 -- Settings are edited through real checkbox handlers. Summary columns and
 -- detailed activity columns must remain independent despite similar names.
@@ -677,7 +1126,7 @@ do
     for j,title in ipairs({"Slot","Best owned","iLvl / PvP","Target","Socket"}) do
         assert(plainText(head[j])==title and head[j].x==data[j].x and head[j].w==data[j].w)
     end
-    assert(plainText(data[4])=="Conquest" and plainText(data[5])=="Gemmed")
+    assert(plainText(data[4])=="Keep" and plainText(data[5])=="Gemmed")
     click(find("Settings"))
     option("g_item") option("g_level") option("g_target") option("g_socket")
     closeOptions() check()
@@ -705,6 +1154,50 @@ do
     click(find("Settings")) option("overviewAll") closeOptions() check()
     assert(find("Conq Needed") and find("Weekly Activities") and find("PvP iLvl"))
     assert(not db.prefs.columns.g_cost and not db.prefs.columns.w_rated)
+end
+
+-- Same item level, separate socket currencies. The check controls the
+-- shopping list, while hiding a column only affects the table.
+do
+    local alt=A.Copy(demo.chars["demo-1"])
+    alt.guid,alt.name="pve-check","Sockettest"
+    demo.chars[alt.guid]=alt
+    local head=A.GetPlan(alt).rows[1].equipped
+    head.socket,head.socketCount,head.gemCount,head.originalID="pve",0,0,268242
+    alt.stock.setting=0
+    A.Invalidate(alt)
+    ui:Switch("Gear",alt.guid) check()
+    local plan=A.GetPlan(alt)
+    assert(plan.checkSockets and plan.sockets.jewelbinders==1 and plan.sockets.honor==5000)
+    assert(plan.sockets.buy==1 and plan.reagent.need==3)
+    local row=gearRow(155)
+    checkStatusColor(row[1],"yellow")
+    checkStatusColor(row[7],"red")
+    assert(plainText(row[7])=="Jewelbinder" and row[7].tip():find("Miasmic Jewelbinder",1,true))
+    assert(row[2].tip():find("Catalyst source   Item 268242",1,true))
+    assert(find("1 Miasmic Jewelbinder") and A.SocketTip(plan):find("Head   Miasmic Jewelbinder",1,true))
+    assert(gearRow(155+7*23)[7].tip():find("Venomous Jeweler's Setting",1,true))
+    click(find("Settings")) option("Gear")
+    assert(canvas.controls.checkSockets.checked and canvas.controls.g_socket.checked)
+    option("g_socket")
+    assert(A.GetPlan(alt)==plan)
+    option("checkSockets") option("gearAll") option("gearBest")
+    assert(not canvas.controls.checkSockets.checked and canvas.controls.g_socket.checked)
+    assert(not A.Database({version=3,prefs=A.Copy(demo.prefs)}).prefs.checkSockets)
+    closeOptions() check()
+    local disabled=A.GetPlan(alt)
+    assert(disabled~=plan and not disabled.checkSockets and disabled.sockets.honor==0)
+    assert(plainText(gearRow(155)[8])=="-" and not pcall(find,"Jewelbinder"))
+    assert(not gearRow(155)[2].tip():find("Jewelbinder") and find("Unsocketed"))
+    checkStatusColor(gearRow(155)[1],"green")
+    click(find("Settings")) option("checkSockets") closeOptions() check()
+    assert(A.GetPlan(alt).sockets.jewelbinders==1 and plainText(gearRow(155)[8])=="Jewelbinder")
+    ui.frame:SetSize(652,392) check()
+    assert(find("1 Jewelbinder"))
+    ui.frame:SetSize(1236,630)
+    click(find("Settings")) option("gearEquipped") closeOptions()
+    ui:Switch("Overview")
+    demo.chars[alt.guid]=nil
 end
 
 -- Follow Votive's old helm through settings, target changes and an inventory
@@ -751,13 +1244,21 @@ do
     assert(not find("Honor Needed").tip():find("Head   ",1,true))
     assert(A.GetPlan(alt).honor.gross==direct.honor.gross)
     click(row[4]) click(ui.menu.buttons[5])
-    head("Honor","Ready")
-    assert(alt.choices[1].mode=="honor")
+    head("Honor","710 Honor")
+    assert(alt.choices[1].mode=="honor" and alt.choices[1].replace.starter)
+    local spare=A.Copy(purchased)
+    spare.uid="new-honor-helm"
+    alt.items[#alt.items+1]=spare
+    A.Invalidate(alt) ui:Draw()
+    head("Keep","Ready")
+    table.remove(alt.items)
+    A.Invalidate(alt) ui:Draw()
+    head("Honor","710 Honor")
     click(row[4],"RightButton")
     head("Conquest","875 CQ")
     purchased.kind="conquest"
     A.Invalidate(alt) ui:Draw()
-    head("Conquest","Ready")
+    assert(head("Keep","Ready")[4].tip():find("Conquest target met   /   Bags",1,true))
     assert(A.GetPlan(alt).conquest.gross==original.conquest.gross-875)
     table.remove(alt.items)
     A.Invalidate(alt) ui:Draw()
@@ -818,7 +1319,7 @@ wornCloak.kind="craft"
 cinder.choices[15]={cost=525}
 A.Invalidate(cinder) ui:Draw()
 local craftedRow=gearRow(155+3*23)
-assert(plainText(craftedRow[5])=="Crafted")
+assert(plainText(craftedRow[5])=="Keep" and craftedRow[5].tip():find("Crafted target met",1,true))
 click(craftedRow[6])
 assert(ui.menu.input:GetText()=="")
 ui.menu.input:SetText("4") click(ui.menu.save)
@@ -976,11 +1477,11 @@ click(find("Auto",true))
 assert(find("Weapons").tip=="Weapons\nCurrent setting: Auto (Dual 2H)")
 local function chooseHead(index)
     click(gearRow(155)[4])
-    for n,label in ipairs({"Keep","Conquest","Crafted","Bloody Tokens","Honor","Conq Replacement"}) do
+    for n,label in ipairs({"Keep","Conquest","Crafted","Bloody Tokens","Honor"}) do
         local b=ui.menu.buttons[n]
         assert(b.shown and plainText(b):gsub('^%[.-%]%s*','')==label,plainText(b))
     end
-    assert(not ui.menu.buttons[7] or not ui.menu.buttons[7].shown)
+    assert(not ui.menu.buttons[6] or not ui.menu.buttons[6].shown)
     click(ui.menu.buttons[index])
 end
 chooseHead(3)
@@ -996,15 +1497,35 @@ chooseHead(5)
 assert(plainText(gearRow(155)[4])=="Honor" and plainText(gearRow(155)[5])=="875 Honor")
 assert(A.WalletTip("Honor",A.GetPlan(alt),"honor"):find("Head   875 Honor",1,true))
 assert(A.SocketTip(A.GetPlan(alt)):find("0 Honor for settings only",1,true))
-chooseHead(6)
-assert(alt.choices[1].replace[A.GetPlan(alt).rows[1].equipped.uid])
-assert(plainText(gearRow(155)[4])=="Conq Replacement" and plainText(gearRow(155)[5])=="875 CQ")
-chooseHead(2)
-assert(not alt.choices[1].replace and plainText(gearRow(155)[5])=="Ready")
-chooseHead(1)
-assert(plainText(gearRow(155)[4])=="Keep")
 click(gearRow(155)[4],"RightButton")
-assert(not alt.choices[1] and plainText(gearRow(155)[4])=="Conquest")
+assert(plainText(gearRow(155)[4])=="Keep" and not alt.choices[1])
+click(gearRow(155)[4])
+assert(plainText(ui.menu.buttons[1]):find("[x]",1,true))
+assert(ui.menu.buttons[2].tip:find("new piece",1,true))
+click(ui.menu.buttons[2])
+assert(alt.choices[1].replace[A.GetPlan(alt).rows[1].equipped.uid])
+assert(plainText(gearRow(155)[4])=="Conquest" and plainText(gearRow(155)[5])=="875 CQ")
+assert(A.Purchases(alt)[1].slot==1)
+chooseHead(2)
+assert(alt.choices[1].replace and plainText(gearRow(155)[5])=="875 CQ")
+do
+    local replacement=A.Copy(A.GetPlan(alt).rows[1].equipped)
+    replacement.uid,replacement.loc="bought-again","bag"
+    alt.items[#alt.items+1]=replacement
+    A.Invalidate(alt) ui:Draw()
+    assert(plainText(gearRow(155)[4])=="Keep" and plainText(gearRow(155)[5])=="Ready")
+    assert(A.Purchases(alt)[1].slot~=1 and A.GetPlan(alt).rows[1].best==replacement)
+    chooseHead(1)
+    assert(alt.choices[1].mode=="conquest","Keep on an already met goal should preserve it")
+    chooseHead(2)
+    assert(alt.choices[1].replace[replacement.uid] and plainText(gearRow(155)[5])=="875 CQ")
+    table.remove(alt.items)
+    A.Invalidate(alt) ui:Draw()
+end
+chooseHead(1)
+assert(plainText(gearRow(155)[4])=="Keep" and not alt.choices[1].replace)
+click(gearRow(155)[4],"RightButton")
+assert(not alt.choices[1] and plainText(gearRow(155)[4])=="Keep")
 local slot=find("Head|r")
 local ready=checkStatusColor(slot,"green")
 alt.choices[1]={mode="ignore"} -- Preserve a legacy plan until the player changes it.
@@ -1057,4 +1578,4 @@ assert(restored.shown and math.abs(restored.mapX-mapButton.mapX)<.001)
 restored.scripts.OnDragStart()
 restored:Hide()
 assert(not restored.scripts.OnUpdate)
-output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, both gear views, six targets, enchants, gear item levels, passive group tabs, activity breakpoints, previous columns, per-view column settings, favourites")
+output("Integration OK: TOC, events, combat, minimap controls and reload, retries, reset, season archive, demo isolation, all views across three themes and four sizes, activity and gear colours, hover layering and cleanup, both gear views, five targets, Keep and repeat purchases, enchants, gear item levels, /pvat plan, vendor sessions, draft orders, presets, target editing and next-item costs, passive group tabs, activity breakpoints, previous columns, per-view column settings, favourites")

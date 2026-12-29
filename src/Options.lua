@@ -218,15 +218,33 @@ local function makeGear(parent)
     end)
     refreshers[#refreshers+1]=function() honorFirst:SetChecked(A.db.prefs.honorFirst) end
 
-    local column=shownColumns(parent,"gear",176)
+    local sockets=checkbox(parent,"checkSockets","Check for missing sockets",
+        "Suggest a Venomous Jeweler's Setting or Miasmic Jewelbinder for eligible helms, bracers and belts. Only PvP settings cost Honor. Existing gems are always checked.",
+        16,161,420)
+    sockets:SetScript("OnClick",function(self)
+        A.db.prefs.checkSockets=not not self:GetChecked()
+        changed()
+    end)
+    refreshers[#refreshers+1]=function() sockets:SetChecked(A.db.prefs.checkSockets) end
+
+    local vendor=checkbox(parent,"vendorPlan","Open Plan at PvP vendors",
+        "Show the current character's purchase plan beside a PvP merchant. Close it to dismiss it for this visit.",
+        16,190,420)
+    vendor:SetScript("OnClick",function(self)
+        A.db.prefs.vendorPlan=not not self:GetChecked()
+        changed()
+    end)
+    refreshers[#refreshers+1]=function() vendor:SetChecked(A.db.prefs.vendorPlan) end
+
+    local column=shownColumns(parent,"gear",230)
     for n,col in ipairs(A.GearColumns) do
         local x=n%2==1 and 16 or 232
-        local b=column(col.id,col.label,col.title,x,217+math.floor((n-1)/2)*29)
+        local b=column(col.id,col.label,col.title,x,266+math.floor((n-1)/2)*29)
         if col.id=="g_wearing" then
             refreshers[#refreshers+1]=function() b:SetEnabled(A.db.prefs.gearView=="best") end
         end
     end
-    label(parent,"Equipped status is available in the Best owned view.",16,348,"GameFontHighlightSmall")
+    label(parent,"Equipped status is available in the Best owned view.",16,393,"GameFontHighlightSmall")
 end
 function A.RegisterOptions()
     panel=CreateFrame("Frame",nil,UIParent)
@@ -254,6 +272,7 @@ function A.RegisterOptions()
     refreshers[#refreshers+1]=function() demo:SetShown(not not A.db.demo) end
     panel.OnRefresh=refresh
     panel:SetScript("OnShow",function()
+        UI:ClosePlan()
         refresh()
         if UI.frame and UI.frame:IsShown() then
             UI.resumeAfterOptions=true

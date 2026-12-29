@@ -22,7 +22,10 @@ local weapons = {
 }
 local priority = { equip=3, bag=2, bank=1 }
 local qualified = { conquest=true, tier=true, craft=true }
-local rank = { conquest=7, tier=7, craft=7, bloody=6, honor=5, old=4, other=3, unknown=2 }
+-- Honor and Bloody Token pieces have the same current PvP scaling. Their
+-- source stays distinct for display, prices and tie breaking.
+local starter = { honor=true, bloody=true }
+local rank = { conquest=7, tier=7, craft=7, bloody=6, honor=6, old=4, other=3, unknown=2 }
 
 local function weapon(item)
     return item and (item.weapon or weapons[item.equipLoc])
@@ -106,8 +109,33 @@ local function completes(row, item)
     if row.targetID and item.id ~= row.targetID then return false end
     if choice.weapon == row.weapon and choice.weapon and choice.weapon ~= weapon(item) then return false end
     if row.mode == "auto" then return qualified[item.kind] == true end
+    if starter[row.mode] then return starter[item.kind] == true end
     if row.mode == "conquest" and item.kind == "tier" then return true end
     return row.mode == item.kind
+end
+
+-- An explicit purchase requests a new copy. Exclude the matching instances
+-- already owned, including spare rings and weapons, without hiding unrelated
+-- items that could later gain PvP scaling. Automatic targets never snapshot.
+function A.PurchaseChoice(row, mode)
+    if mode=="keep" then return {mode="keep"} end
+    local old=row.choice
+    if row.mode==mode and not row.done then return old end
+    local choice={mode=mode}
+    if old.weapon~="dualTwo" or mode=="conquest" then choice.weapon=old.weapon end
+    if mode==row.mode or (mode=="conquest" and row.mode=="auto") then choice.cost=old.cost end
+    if mode=="honor" and row.mode=="auto" then choice.cost=old.honorCost end
+    local request={mode=mode,choice=choice,weapon=row.weapon,
+        targetID=mode=="conquest" and row.targetID or nil}
+    local excluded
+    for _,item in ipairs(row.candidates) do
+        if item.uid and completes(request,item) then
+            excluded=excluded or {}
+            excluded[item.uid]=true
+        end
+    end
+    choice.replace=excluded
+    return choice
 end
 
 -- Maximum-weight matching from slots to instances, with one extra capacity
@@ -149,7 +177,10 @@ end
 local function score(row, item, ownership)
     local location = item == row.equipped and 4 or (priority[item.loc] or 0)
     if ownership then return qualified[item.kind] and 1000 + location or nil end
-    local value = (rank[item.kind] or 1) * 10 + location
+    -- Keep an equivalent equipped piece ahead of a spare. At equal location,
+    -- prefer the exact source requested by an explicit starter target.
+    local value = (rank[item.kind] or 1) * 10 + location * 2
+    if starter[row.mode] and row.mode == item.kind then value = value + 1 end
     -- Pins and completed targets take priority. Then allocate starter gear
     -- where it saves an Honor purchase, even across the two ring slots.
     -- Each weight dominates all lower tie breakers across 16 slots.
@@ -157,7 +188,7 @@ local function score(row, item, ownership)
         if row.choice.pin or row.mode == "keep" then return 100000000 + value end
         return 1000000 + (row.mode ~= "auto" and 40000 or 0) + value
     end
-    if row.autoHonor and (item.kind == "honor" or item.kind == "bloody") then return 2000 + value end
+    if row.autoHonor and starter[item.kind] then return 2000 + value end
     return value
 end
 
@@ -330,10 +361,16 @@ end
 
 -- Both gear views use the same interpretation of stored item data.
 -- Only the equipped copy contributes to gem and settings totals.
-local function socketDetails(r, item, c, season)
+local function socketDetails(r, item, c, season, checkSockets)
     local slot = r.slot
     r.settingSlot = season.settingInventorySlots[slot]
     local jewelry = season.jewelrySlots[slot]
+    -- Disabling socket purchases must not hide sockets that already exist,
+    -- including legacy snapshots with a gem state but no socket count.
+    if r.settingSlot and not checkSockets and (not item or
+        (item.socket ~= "gem" and item.socket ~= "empty" and (item.socketCount or 0) == 0)) then
+        return
+    end
     if not item then
         if r.settingSlot or jewelry then r.socket = c.items and "absent" or "unknown" end
     else
@@ -363,8 +400,8 @@ local function enchantState(item)
     return id == 0 and "missing" or "applied"
 end
 
-local function enhancements(r, item, c, season)
-    socketDetails(r, item, c, season)
+local function enhancements(r, item, c, season, checkSockets)
+    socketDetails(r, item, c, season, checkSockets)
     if item and season.enchantSlots[r.slot] then
         local kind = weapon(item)
         if kind ~= "shield" and kind ~= "off" then r.enchant = enchantState(item) end
@@ -383,7 +420,7 @@ local function slotStatus(r, c)
             and not (r.choice.replace and r.choice.replace[item.uid]) then return "unknown" end
         return "wrong"
     end
-    if r.enchant == "missing" or r.socket == "none" or (r.empty or 0) > 0 then
+    if r.enchant == "missing" or r.socket == "none" or r.socket == "pve" or (r.empty or 0) > 0 then
         return "unfinished"
     end
     if r.enchant == "unknown" or r.socket == "unknown" then return "unknown" end
@@ -392,15 +429,15 @@ end
 
 local function sockets(p, c, stock, season)
     local s = {socketed=0, missing=0, owned=stock.setting or 0, buy=0, empty=0,
-        gems=0, gemUnknown=0, settingSlots=0,
+        gems=0, gemUnknown=0, settingSlots=0, jewelbinders=0,
         deferred=0, unknown=0, ignored=0, absent=0, ineligible=0, partial=false, honor=0, optionalHonor=0}
     p.sockets = s
     for _, slot in ipairs(A.Slots) do
         local r = p.rows[slot]
-        enhancements(r, r.equipped, c, season)
+        enhancements(r, r.equipped, c, season, p.checkSockets)
         if r.best ~= r.equipped then
             r.bestDetails = {slot=slot}
-            enhancements(r.bestDetails, r.best, c, season)
+            enhancements(r.bestDetails, r.best, c, season, p.checkSockets)
         end
         s.gems = s.gems + (r.gemCount or 0)
         s.empty = s.empty + (r.empty or 0)
@@ -408,10 +445,13 @@ local function sockets(p, c, stock, season)
         r.slotStatus = slotStatus(r, c)
         if r.settingSlot then
             s.settingSlots = s.settingSlots + 1
-            local state = r.socket
-            if state == "empty" or state == "gem" then
+            if r.socket == "empty" or r.socket == "gem" then
                 s.socketed = s.socketed + 1
-            elseif state ~= "none" then
+            end
+        end
+        if r.settingSlot and p.checkSockets then
+            local state = r.socket
+            if state == "unknown" or state == "absent" or state == "ineligible" then
                 s[state] = s[state] + 1
             end
             if r.mode == "ignore" then s.ignored = s.ignored + 1
@@ -421,9 +461,13 @@ local function sockets(p, c, stock, season)
             elseif state ~= "absent" and (not r.done or r.best ~= r.equipped) then
                 r.deferred = true
                 s.deferred = s.deferred + 1
+            elseif state == "pve" then
+                -- Miasmic Jewelbinders do not use PvP stock, Honor or reagents.
+                s.jewelbinders = s.jewelbinders + 1
             elseif state == "none" then s.missing = s.missing + 1 end
         end
     end
+    if not p.checkSockets then return end
     if c.scanPending or not c.items then
         s.partial, p.honor.partial = true, true
     elseif s.missing > 0 and not stock.setting then
@@ -445,14 +489,14 @@ local function sockets(p, c, stock, season)
     end
 end
 
-function A.Plan(c, choices, season, honorFirst)
+function A.Plan(c, choices, season, honorFirst, checkSockets)
     choices, season = choices or c.choices or {}, season or A.Season
     local stock = c.stock or {}
     local items, equipped, index = inventory(c)
     local setup, main, off, unresolved = layout(c, choices, items, equipped, index)
     local p = {
         rows={}, slots=0, owned=0, equipped=0, bags=0, bank=0, finished=0, targets=0,
-        setup=setup, issues={}, partial=false, honorFirst=honorFirst ~= false,
+        setup=setup, issues={}, partial=false, honorFirst=honorFirst ~= false, checkSockets=checkSockets ~= false,
         conquest=wallet(c,"cq"), bloody=wallet(c,"bt"), honor=wallet(c,"honor"),
         heraldry=resource(stock.heraldry), tokens=resource(stock.token), reagent=resource(stock.reagent),
     }
@@ -500,8 +544,6 @@ function A.Plan(c, choices, season, honorFirst)
         r.target = r.mode
         if r.mode == "auto" then
             r.target = r.done and r.best.kind == "craft" and "craft" or "conquest"
-        elseif r.mode == "conquest" and r.choice.replace then
-            r.target = "replacement"
         end
         if not r.skipped then
             p.slots = p.slots + 1

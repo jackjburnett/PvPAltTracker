@@ -71,10 +71,10 @@ local function scan()
             A.RequestActivity()
         end
         A.ScanActivity(player)
-        local previousLevel=player.ilvl
+        local previousLevel,previousPvp=player.ilvl,player.ilvlPvp
         A.ScanLevel(player)
-        -- Upgrades can change a piece without changing its GUID or slot.
-        if dirtyItems or previousLevel~=player.ilvl then
+        -- Adding a PvP bonus can leave the slot, GUID and PvE level untouched.
+        if dirtyItems or previousLevel~=player.ilvl or previousPvp~=player.ilvlPvp then
             dirtyItems=false
             if A.ScanItems(player,bankOpen) and retries<4 then
                 retries=retries+1
@@ -146,6 +146,7 @@ function A.Command(input)
         return
     end
     if command=="demo" then
+        ui:ClosePlan()
         if ui.frame then ui.frame:Hide() end
         A.db=A.db.demo and live or A.Demo(GetServerTime())
         if A.db.demo then
@@ -154,6 +155,8 @@ function A.Command(input)
         end
         A.UpdateMinimap()
         ui:Open()
+    elseif command=="plan" then
+        ui:OpenPlan(A.current)
     elseif command=="refresh" then
         if A.db.demo then say("Demo is isolated. Use /pvat demo to return to live data.") return end
         retries=0
@@ -165,7 +168,53 @@ function A.Command(input)
             expire(GetServerTime())
             ui:Open()
         end
-    else say("/pvat  |  /pvat refresh  |  /pvat debug  |  /pvat demo") end
+    else say("/pvat  |  /pvat plan  |  /pvat refresh  |  /pvat debug  |  /pvat demo") end
+end
+
+-- Use the NPC ID first, then the merchant's currencies and inventory. The
+-- world PvP vendors can share stock without sharing a name or creature ID.
+local function pvpMerchant()
+    local guid=read(UnitGUID,"npc")
+    local id=type(guid)=="string" and guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+    local season=A.Season
+    if id and season.pvpVendors[tonumber(id)] then return true end
+    local currencies=read(C_MerchantFrame and C_MerchantFrame.GetMerchantCurrencies)
+    if type(currencies)=="table" then
+        for _,currency in ipairs(currencies) do
+            if readable(currency) and (currency==1602 or currency==1792 or currency==2123) then return true end
+        end
+    end
+    for index=1,read(GetMerchantNumItems) or 0 do
+        local item=read(GetMerchantItemID,index)
+        if not item then
+            local link=read(GetMerchantItemLink,index)
+            if type(link)=="string" then item=tonumber(link:match("item:(%d+)")) end
+        end
+        local kind=season.catalog[item]
+        if kind=="honor" or kind=="conquest" or kind=="bloody"
+            or item==season.stock.heraldry or item==season.stock.setting then return true end
+    end
+end
+
+-- Coalesce inventory updates and let the merchant frame finish positioning.
+-- Dismissing Plan or buying an item must never reopen it during this visit.
+local visit
+local function checkMerchant()
+    local current=visit
+    if not current or current.handled or current.queued then return end
+    current.queued=true
+    C_Timer.After(.05,function()
+        current.queued=nil
+        if visit~=current or InCombatLockdown() then return end
+        local popup=A.UI.planPopup
+        if A.db~=live or live.unsupported or not live.prefs.vendorPlan or (popup and popup.frame:IsShown()) then
+            current.handled=true
+            return
+        end
+        if not player or live.chars[A.current]~=player or not read(pvpMerchant) then return end
+        current.handled=true
+        A.UI:OpenPlan(A.current,true)
+    end)
 end
 
 local itemEvents={ITEM_UPGRADE_MASTER_UPDATE=true,SOCKET_INFO_SUCCESS=true,ENCHANT_SPELL_COMPLETED=true,
@@ -191,7 +240,8 @@ events:SetScript("OnEvent",function(_,event,...)
         A.UpdateMinimap()
         expire(GetServerTime())
         for _,e in ipairs({"PLAYER_ENTERING_WORLD","PLAYER_SPECIALIZATION_CHANGED","PLAYER_REGEN_ENABLED",
-            "PLAYER_LOGOUT","ITEM_DATA_LOAD_RESULT","PLAYER_AVG_ITEM_LEVEL_UPDATE"}) do register(e) end
+            "PLAYER_LOGOUT","ITEM_DATA_LOAD_RESULT","PLAYER_AVG_ITEM_LEVEL_UPDATE",
+            "MERCHANT_SHOW","MERCHANT_UPDATE","MERCHANT_FILTER_ITEM_UPDATE","MERCHANT_CLOSED"}) do register(e) end
         for e in pairs(itemEvents) do register(e) end
         for _,e in ipairs(A.ActivityEvents) do activityEvents[e]=true register(e) end
         if not InCombatLockdown() then identify() end
@@ -201,6 +251,15 @@ events:SetScript("OnEvent",function(_,event,...)
         if queued and not InCombatLockdown() then scan() end
     elseif event=="PLAYER_REGEN_ENABLED" then
         if waiting then schedule(true,true) end
+        checkMerchant()
+    elseif event=="MERCHANT_SHOW" then
+        visit={}
+        checkMerchant()
+    elseif event=="MERCHANT_UPDATE" or event=="MERCHANT_FILTER_ITEM_UPDATE" then
+        checkMerchant()
+    elseif event=="MERCHANT_CLOSED" then
+        visit=nil
+        A.UI:CloseVendorPlan()
     elseif event=="PLAYER_ENTERING_WORLD" or event=="PLAYER_SPECIALIZATION_CHANGED" then
         local unit=...
         if event=="PLAYER_SPECIALIZATION_CHANGED" and (not readable(unit) or unit~="player") then return end

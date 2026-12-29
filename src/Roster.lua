@@ -59,12 +59,20 @@ function A.Database(db)
         f.columns.owned,f.columns.net,f.columns.cq=nil,nil,nil
         db.version=2
     end
+    if db.version < 4 then
+        for _,c in pairs(db.chars) do
+            if c.items and not c.stale then A.UpgradeItemScaling(c) end
+        end
+        db.version=4
+    end
     f.columns.settings=nil
     if f.sort=="settings" then f.sort,f.desc="name",false end
     if f.sort=="age" then f.sort="ilvl" end
     f.questTab = f.questTab=="Weeklies" and "Weeklies" or "Dailies"
     f.gearView = f.gearView=="equipped" and "equipped" or "best"
     f.honorFirst = f.honorFirst ~= false
+    f.checkSockets = f.checkSockets ~= false
+    f.vendorPlan = f.vendorPlan ~= false
     f.sort = f.sort or "name"
     return db
 end
@@ -114,9 +122,10 @@ local plans = setmetatable({}, {__mode="k"})
 function A.Invalidate(c) plans[c] = nil end
 function A.GetPlan(c)
     local honorFirst = A.db.prefs.honorFirst ~= false
+    local checkSockets = A.db.prefs.checkSockets ~= false
     local plan = plans[c]
-    if not plan or plan.honorFirst ~= honorFirst then
-        plan = A.Plan(c, A.Choices(c), A.db.prices or A.Season, honorFirst)
+    if not plan or plan.honorFirst ~= honorFirst or plan.checkSockets ~= checkSockets then
+        plan = A.Plan(c, A.Choices(c), A.db.prices or A.Season, honorFirst, checkSockets)
         plans[c] = plan
     end
     return plan

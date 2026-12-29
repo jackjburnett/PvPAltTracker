@@ -27,14 +27,21 @@ assert all(re.fullmatch(r"src/[a-zA-Z]+\.lua", f) for f in files)
 assert set(files) == {f.relative_to(root).as_posix() for f in (root / "src").rglob("*.lua")}
 assert files[-1] == "src/Core.lua"
 logo = "Media/Logo.tga"
-runtime = [toc.name, *files, logo]
 
 # CurseForge checks out the repository, skips dot paths and honours exact
 # ignore paths. Check untracked source too, so this works before the first commit.
 assert not (root / "pkgmeta.yaml").exists(), "pkgmeta.yaml would supersede .pkgmeta"
 meta = yaml.safe_load((root / ".pkgmeta").read_text(encoding="utf-8"))
 assert meta["package-as"] == addon and meta["enable-nolib-creation"] is False
-assert set(meta) == {"package-as", "enable-nolib-creation", "ignore"}
+assert set(meta) == {"package-as", "enable-nolib-creation", "manual-changelog", "ignore"}
+changelog = "CHANGELOG.md"
+assert meta["manual-changelog"] == {"filename": changelog, "markup-type": "markdown"}
+notes = (root / changelog).read_text(encoding="utf-8")
+assert notes.strip(), "CurseForge release notes are empty"
+latest = re.search(r"^##\s+(\S+)", notes, re.MULTILINE)
+if not latest or latest[1] != version:
+    print(f"Warning: {changelog} does not start with release {version}", file=sys.stderr)
+packaged = [toc.name, *files, logo, changelog]
 ignore = set(meta["ignore"])
 if (root / ".git").exists():
     paths = subprocess.check_output(
@@ -53,13 +60,13 @@ def included(path):
     return path not in ignore and not any(parent.as_posix() in ignore for parent in p.parents)
 
 export = {path for path in paths if included(path)}
-expected = set(runtime)
+expected = set(packaged)
 assert export == expected, f"CurseForge layout mismatch. Extra {export - expected}, missing {expected - export}"
-print(f"CurseForge layout OK: {addon}/{toc.name}, {len(files)} modules and {logo}")
+print(f"CurseForge layout OK: {addon}/{toc.name}, {len(files)} modules, {logo} and {changelog}")
 
 # The hosted packager replaces the token with the pushed tag. VERSION supplies
 # the corresponding value for local builds without requiring tags or network.
-content = {f"{addon}/{f}": (root / f).read_bytes() for f in runtime}
+content = {f"{addon}/{f}": (root / f).read_bytes() for f in packaged}
 key = f"{addon}/{toc.name}"
 content[key] = content[key].replace(b"@project-version@", version.encode("ascii"))
 for name, body in content.items():
@@ -83,5 +90,5 @@ with ZipFile(target) as archive:
     assert archive.testzip() is None
     assert archive.namelist() == list(content)
     assert all(archive.read(name) == content[name] for name in content)
-print(f"Verified {target.name}: {len(files)} Lua modules + TOC + logo, one folder, {target.stat().st_size:,} bytes")
+print(f"Verified {target.name}: {len(files)} Lua modules + TOC + logo + changelog, one folder, {target.stat().st_size:,} bytes")
 print("SHA-256", sha256(target.read_bytes()).hexdigest())

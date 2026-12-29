@@ -63,10 +63,172 @@ end}
 
 local function loadAddon()
     local addon = {}
-    for _,file in ipairs({"Quests","Activity","Roster"}) do
+    for _,file in ipairs({"Season","Quests","Activity","Roster"}) do
         assert(loadfile("src/"..file..".lua"))("PvPAltTracker", addon)
     end
     return addon
+end
+
+-- The Blitz preview is independent of rated stats. Conquest can appear
+-- anywhere in the fourth return, alongside unrelated currencies.
+do
+    local rewards
+    C_PvP.GetRatedSoloRBGRewards=function()
+        if rewards=="error" then error("Rewards not ready") end
+        return 100,0,{{id=1602,quantity=100}},rewards,{id=1602,quantity=150}
+    end
+    local tracker=loadAddon()
+    local function preview(c,quantity,won)
+        rewards={{id=1792,quantity=100},{id=1602,quantity=quantity}}
+        if won~=nil then
+            rated={[9]={value=1680,played=2,won=won}}
+            tracker.ActivityEvent(c,"PVP_RATED_STATS_UPDATE")
+        end
+        tracker.ActivityEvent(c,"PVP_REWARDS_UPDATE")
+        tracker.ScanActivity(c)
+        return c.daily.blitz.status
+    end
+    local fresh={}
+    assert(preview(fresh,150)=="available")
+    assert(not fresh.ratings.blitz and fresh.daily.rbg.status=="unknown")
+    assert(preview(fresh,100)=="done" and fresh.daily.blitz.preview==100)
+    assert(preview(fresh,150)=="available","A preview remains provisional")
+    assert(preview(fresh,100)=="done" and preview(fresh,100,false)=="available")
+    assert(not fresh.daily.blitz.preview and preview(fresh,150,true)=="done")
+    assert(preview(fresh,150)=="done","A preview must not reopen a confirmed win")
+    assert(preview({},150,SECRET)=="available")
+    assert(preview({},100,SECRET)=="done")
+    local missing={spec=71}
+    rated={[9]={value=1750,played=2}}
+    tracker.ActivityEvent(missing,"PVP_RATED_STATS_UPDATE")
+    assert(preview(missing,150)=="available" and missing.ratings.blitz.value==1750)
+
+    -- Retail 12.1.7.71586. Bracket 9 returned a rating but nil for hasWon,
+    -- bracket 4 returned false, and the raw Blitz currency quantity was 15000.
+    local live={spec=264,daily={blitz={status="unknown",source="No flag"}}}
+    rated={[9]={value=1795,played=25},[4]={value=0,played=0,won=false}}
+    local converted
+    C_CurrencyInfo.GetBasicCurrencyInfo=function(id,raw)
+        if id==1602 then converted=raw return {displayAmount=raw/100} end
+    end
+    C_PvP.GetRatedBGRewards=function() return 0,0,nil,{{id=1602,quantity=29800}} end
+    tracker.ActivityEvent(live,"PVP_RATED_STATS_UPDATE")
+    assert(preview(live,15000)=="available" and live.daily.blitz.preview==150 and converted==15000)
+    assert(live.ratings.blitz.value==1795 and live.daily.rbg.status=="available")
+    local debugLine=tracker.RatedDebug()
+    assert(debugLine:find("Blitz=nil",1,true) and debugLine:find("Blitz CQ preview=150 (raw 15000)",1,true))
+    assert(debugLine:find("RBG CQ preview=298 (raw 29800)",1,true))
+    assert(preview(live,10000)=="done" and live.daily.blitz.preview==100 and converted==10000)
+    assert(live.daily.rbg.status=="available","A Blitz win must not mark the 10v10 daily")
+    rated[4].won=true
+    tracker.ActivityEvent(live,"PVP_RATED_STATS_UPDATE")
+    assert(preview(live,15000)=="available" and live.daily.rbg.status=="done")
+    assert(preview({},17300)=="unknown" and preview({},3000)=="unknown")
+    C_CurrencyInfo.GetBasicCurrencyInfo=function() error("Currency info not loaded") end
+    assert(preview({},15000)=="available")
+    C_CurrencyInfo.GetBasicCurrencyInfo=nil
+    C_PvP.GetRatedBGRewards=nil
+    assert(preview({},10000)=="done" and preview({},15001)=="unknown")
+
+    tracker=loadAddon()
+    for _,response in ipairs({
+        {}, "error", SECRET, {SECRET}, {{id=SECRET,quantity=100}}, {{id=1602,quantity=SECRET}},
+        {{id=1792,quantity=150}}, {{id=1602,quantity=30}}, {{id=1602,quantity=173}},
+        {{id=1602,quantity=100},{id=1602,quantity=150}},
+    }) do
+        local c={}
+        rewards=response
+        tracker.ActivityEvent(c,"PVP_REWARDS_UPDATE")
+        tracker.ScanActivity(c)
+        assert(c.daily.blitz.status=="unknown")
+    end
+    local disabled={}
+    rewards={{id=1602,quantity=100}}
+    tracker.ActivityEvent(disabled,"PVP_TYPES_ENABLED",false,true,true,true,false)
+    tracker.ActivityEvent(disabled,"PVP_REWARDS_UPDATE")
+    tracker.ScanActivity(disabled)
+    assert(disabled.daily.blitz.status=="unavailable")
+
+    -- A real Blitz victory outranks a stale preview and bracket flag.
+    -- Losses, draws and inaccessible results never establish a win.
+    tracker=loadAddon()
+    local player={spec=71}
+    blitz,rbg,flag=true,true,false
+    rewards={{id=1602,quantity=150}}
+    tracker.ActivityEvent(player,"PVP_REWARDS_UPDATE")
+    tracker.ScanActivity(player)
+    for _,winner in ipairs({0,2,SECRET}) do
+        tracker.ActivityEvent(player,"PVP_MATCH_COMPLETE",winner,500)
+        assert(player.daily.blitz.status=="available")
+    end
+    tracker.Manual(player,"blitz","available")
+    tracker.ActivityEvent(player,"PVP_MATCH_COMPLETE",1,520)
+    tracker.ActivityEvent(player,"PVP_MATCH_COMPLETE",1,520)
+    rated={[9]={value=1680,played=3,won=false}}
+    tracker.ActivityEvent(player,"PVP_RATED_STATS_UPDATE")
+    tracker.ActivityEvent(player,"PVP_REWARDS_UPDATE")
+    tracker.ScanActivity(player)
+    assert(player.daily.blitz.manual and player.daily.blitz.status=="available")
+    tracker.Manual(player,"blitz",nil)
+    assert(player.daily.blitz.status=="done" and player.daily.rbg.status~="done")
+    assert(not player.daily.blitz.preview and player.daily.blitz.matchID)
+
+    -- A restricted winner can be recovered from the completed match.
+    -- Opening an unrelated scoreboard must not manufacture a victory.
+    local delayed={}
+    rewards=nil
+    local priorTeam=GetBattlefieldArenaFaction
+    GetBattlefieldArenaFaction=function() return 0 end
+    Enum={PvPMatchState={Complete=5}}
+    C_PvP.GetActiveMatchState=function() return 5 end
+    C_PvP.GetActiveMatchWinner=function() return 0 end
+    tracker.ScanActivity(delayed)
+    assert(delayed.daily.blitz.status=="unknown")
+    C_Commentator={IsSpectating=function() return true end}
+    tracker.ActivityEvent(delayed,"PVP_MATCH_COMPLETE",0,550)
+    tracker.ScanActivity(delayed)
+    assert(delayed.daily.blitz.status=="unknown")
+    C_Commentator=nil
+    C_PvP.GetActiveMatchWinner=function() return SECRET end
+    tracker.ActivityEvent(delayed,"PVP_MATCH_COMPLETE",SECRET,550)
+    assert(delayed.daily.blitz.status=="unknown")
+    C_PvP.GetActiveMatchWinner=function() return 0 end
+    tracker.ScanActivity(delayed)
+    assert(delayed.daily.blitz.status=="done")
+    -- A restricted bracket may resolve after combat. Only credit the same
+    -- character, within the same day, on a confirmed Blitz scoreboard.
+    local lateType={}
+    blitz=SECRET
+    tracker.ActivityEvent(lateType,"PVP_MATCH_COMPLETE",0,550)
+    tracker.ScanActivity(lateType)
+    assert(lateType.daily.blitz.status=="unknown" and lateType.daily.rbg.status=="unknown")
+    blitz=true
+    tracker.ScanActivity(lateType)
+    assert(lateType.daily.blitz.status=="done" and lateType.daily.rbg.status=="unknown")
+    local expired={}
+    local priorNow,priorDaily=now,daily
+    blitz=SECRET
+    tracker.ActivityEvent(expired,"PVP_MATCH_COMPLETE",0,550)
+    blitz=true
+    now=now+61
+    tracker.ScanActivity(expired)
+    assert(expired.daily.blitz.status=="unknown")
+    now=daily-1
+    local acrossReset={}
+    blitz=SECRET
+    tracker.ActivityEvent(acrossReset,"PVP_MATCH_COMPLETE",0,550)
+    blitz=true
+    now,daily=daily+1,daily+86400
+    tracker.ScanActivity(acrossReset)
+    assert(acrossReset.daily.blitz.status=="unknown")
+    GetBattlefieldArenaFaction=priorTeam
+    C_PvP.GetActiveMatchWinner,C_PvP.GetActiveMatchState,Enum=nil,nil,nil
+    tracker.Expire(player,now)
+    assert(not player.daily.blitz)
+    assert(preview(player,150)=="available")
+    now,daily=priorNow,priorDaily
+    blitz,rbg,flag,rated=false,false,nil,nil
+    C_PvP.GetRatedSoloRBGRewards=nil
 end
 
 local A, a, b = loadAddon(), {spec=71,choices={[16]={mode="craft"}}}, {spec=73}
@@ -110,7 +272,7 @@ A.ActivityEvent(a, "PVP_MATCH_COMPLETE", 1, 222)
 assert(a.daily.solo.status=="unknown" and not a.daily.solo.observed)
 solo, blitz, rbg = false,true,true
 A.ActivityEvent(a, "PVP_MATCH_COMPLETE", 1, 700)
-assert(a.daily.blitz.observed and not a.daily.rbg.observed)
+assert(a.daily.blitz.status=="done" and not a.daily.rbg.observed)
 blitz, flag = false, true
 A.ActivityEvent(a, "PVP_MATCH_COMPLETE", 1, 900)
 assert(a.daily.rbg.status=="done")

@@ -126,7 +126,8 @@ local function character(c,mouse,b)
         UI:Menu(c.name,{
             {c.pinned and "Remove from favourites" or "Add to favourites",function() c.pinned=not c.pinned end},
             {c.hidden and "Show in roster" or "Hide from roster",function() c.hidden=not c.hidden end},
-            {"Open gear plan",function() UI:Switch("Gear",c.guid) end},
+            {"Open gear",function() UI:Switch("Gear",c.guid) end},
+            {"Open purchase plan",function() UI:OpenPlan(c.guid) end},
         },b)
     else UI:Switch("Gear",c.guid) end
 end

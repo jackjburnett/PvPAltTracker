@@ -6,6 +6,16 @@ local _, A = ...
 -- pair is a Medallion and an Insignia. No jewelry/trinkets on the War Mode list.
 local season = {
     id=40, expansion=11, display=2, name="Venomous", build=71586,
+    -- Rated Blitz win previews for this season, excluding role bonuses.
+    blitzConquest={first=150, subsequent=100},
+    -- Silvermoon quartermasters. Other locations can be recognised by stock.
+    pvpVendors={
+        [243220]=true, -- Irissa Bloodstar, Conquest
+        [243221]=true, -- Captain Dawnrunner, Honor
+        [243224]=true, -- Knight-Lord Bloodvalor, War Mode
+        [243225]=true, -- Mirvedon, Heraldry and settings
+        [255844]=true, -- Soryn, Elite Conquest
+    },
     stock={heraldry=275385, token=270560, setting=276187, reagent=253307},
     settingIcon=4624557,
     btIcon="Interface\\Icons\\inv_10_dungeonjewelry_titan_trinket_2_color2",
@@ -35,6 +45,11 @@ local season = {
     -- (e.g. a crafted ring) needs this or the Heraldry-specific quality bonus.
     bonus={
         conquest=13658, honor=13657, bloody=13659,
+        -- Venomous Jeweler's Setting (spell 1309139, item condition 180).
+        -- A Varnish adds scaling without adding the eligibility marker.
+        settingEligible=13554, settingApplied=13576,
+        -- Miasmic Jewelbinder (item 275707, spell 1309820, conditions 181/184).
+        jewelbinderEligible=13696, jewelbinderApplied=13695,
         epicCraft=13766, honorCraft=13765,
         oldConquest=13448, oldHonor=13447, oldBloody=13449,
         oldEpicCraft=13571, oldHonorCraft=13570,

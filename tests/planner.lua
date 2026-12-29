@@ -110,7 +110,7 @@ eq(p.conquest.net, 0, "surplus clamped")
 c.choices[16] = {mode="conquest", replace={equipped=true}}
 p = A.Plan(c)
 eq(p.finished, 0, "old purchase explicitly excluded")
-eq(p.rows[16].target, "replacement", "Conquest replacement is a distinct target")
+eq(p.rows[16].target, "conquest", "legacy replacement uses the regular Conquest target")
 eq(p.tokens.used, 2, "two-hand redemption")
 eq(p.rows[16].credit, 1800, "weapon-only credit")
 eq(p.rows[16].slotStatus, "wrong", "explicit replacement overrides equipped match")
@@ -124,6 +124,56 @@ p = A.Plan(c)
 eq(p.finished, 1, "new qualifying weapon recognized")
 eq(p.rows[16].best.uid, "replacement", "only a fresh Conquest piece qualifies")
 eq(p.conquest.cost, 0, "no replacement budget after purchase")
+
+-- Re-selecting a purchase type excludes existing qualifying instances. A
+-- second copy of the exact same item ID must still complete the new goal.
+do
+    for _,mode in ipairs({"conquest","craft","honor","bloody"}) do
+        local alt=character(6)
+        local equipped=add(alt,"first","INVTYPE_WAIST",mode,6,"gem")
+        equipped.id=555
+        local spare=add(alt,"spare","INVTYPE_WAIST",mode)
+        spare.loc="bank"
+        local unrelated=add(alt,"other","INVTYPE_WAIST","other")
+        alt.choices[6]={mode=mode,cost=mode=="craft" and 3 or 630}
+        local row=A.Plan(alt).rows[6]
+        eq(row.done,true,mode.." satisfied")
+        local request=A.PurchaseChoice(row,mode)
+        eq(request.replace.first,true,mode.." existing item excluded")
+        eq(request.replace.spare,true,mode.." stored spare excluded")
+        eq(request.replace[unrelated.uid],nil,"unrelated copies stay eligible for conversion")
+        eq(request.cost,alt.choices[6].cost,"retain override in the same units")
+        alt.choices[6]=request
+        row=A.Plan(alt).rows[6]
+        eq(row.done,false,mode.." fresh item needed")
+        eq(row.target,mode,mode.." retains currency")
+        eq(row.price,request.cost,mode.." replacement charged")
+        eq(A.PurchaseChoice(row,mode).replace,request.replace,"repeat click preserves pending exclusion")
+        local fresh=add(alt,"new","INVTYPE_WAIST",mode)
+        fresh.id=equipped.id
+        row=A.Plan(alt).rows[6]
+        eq(row.done,true,mode.." replacement met in bag")
+        eq(row.best,fresh,"new copy assigned")
+        eq(A.PurchaseChoice(row,mode).replace.new,true,mode.." supports another replacement")
+        eq(alt.choices[6].replace.new,nil,"request preview leaves the saved choice intact")
+    end
+    local alt=character(11,12)
+    add(alt,"ringA","INVTYPE_FINGER","conquest",11)
+    add(alt,"ringB","INVTYPE_FINGER","conquest",12)
+    add(alt,"extra","INVTYPE_FINGER","conquest").loc="bank"
+    alt.choices[11]=A.PurchaseChoice(A.Plan(alt).rows[11],"conquest")
+    local plan=A.Plan(alt)
+    eq(plan.finished,1,"old spares cannot satisfy the new ring purchase")
+    eq(plan.owned,2,"replacement leaves ownership unchanged")
+    eq(plan.conquest.cost,525,"one replacement ring")
+    eq(plan.rows[12].best.uid,"ringB","other equipped ring unaffected")
+    add(alt,"new","INVTYPE_FINGER","conquest")
+    eq(A.Plan(alt).finished,2,"new ring keeps both slots complete")
+    local helmet=character(1)
+    add(helmet,"tier","INVTYPE_HEAD","tier",1,"gem")
+    helmet.choices[1]=A.PurchaseChoice(A.Plan(helmet).rows[1],"conquest")
+    eq(A.Plan(helmet).conquest.cost,875,"converted tier excluded for a new Conquest purchase")
+end
 
 c = character(16,17)
 c.choices[16], c.stock.token = {mode="conquest", cost=800}, 2
@@ -204,6 +254,50 @@ p = A.Plan(c)
 eq(p.owned, 0, "ignore saved type edits from older versions")
 eq(p.conquest.cost, 600, "automatic type preserves target price")
 eq(boots.kind, "bloody", "snapshot not mutated")
+
+-- The scanner maps scaling bonuses to the same kinds as vendor pieces.
+-- A high ordinary item level alone must never satisfy a PvP target.
+do
+    local alt = character(8)
+    local item = add(alt, "converted", "INVTYPE_FEET", "other", 8)
+    item.ilvl, item.enchantID = 344, 123
+    eq(A.Plan(alt).rows[8].target, "honor", "344 PvE item level alone is not PvP scaling")
+    item.kind, item.pvpLevel = "conquest", 344
+    local plan = A.Plan(alt)
+    eq(plan.owned, 1, "converted non-tier Conquest ownership")
+    eq(plan.rows[8].slotStatus, "complete", "converted enchanted boots")
+    eq(plan.conquest.gross, 0, "no redundant purchase after conversion")
+    alt.choices[8] = {mode="craft",cost=4}
+    eq(A.Plan(alt).heraldry.need, 4, "scaled PvE piece does not satisfy a crafted target")
+    alt.choices[8] = {mode="conquest",cost=700,replace={converted=true}}
+    eq(A.Plan(alt).conquest.gross, 700, "replacement still excludes original GUID")
+    local new = add(alt, "new", "INVTYPE_FEET", "conquest")
+    new.pvpLevel = 344
+    eq(A.Plan(alt).rows[8].best, new, "a new scaled piece qualifies as a replacement")
+end
+
+do
+    for _,kind in ipairs({"honor","bloody"}) do
+        local alt = character(6)
+        local item = add(alt, "scaled", "INVTYPE_WAIST", kind, 6, "gem")
+        item.pvpLevel = 331
+        local plan = A.Plan(alt)
+        eq(plan.owned, 0, "331 excluded from Conquest ownership")
+        eq(plan.honor.gross, 0, "331 bypasses starter purchase")
+        eq(plan.conquest.gross, 700, "331 still needs a Conquest upgrade")
+        local target = kind=="honor" and "bloody" or "honor"
+        alt.choices[6] = {mode=target}
+        plan = A.Plan(alt)
+        eq(plan.rows[6].slotStatus, "complete", "331 "..kind.." satisfies "..target)
+        eq(plan.rows[6].target, target, "explicit currency preserved")
+        eq(plan[target].gross, 0, "no duplicate "..target.." cost")
+        eq(item.kind, kind, "scaling equivalence does not rewrite item source")
+        local spare = add(alt, "spare", "INVTYPE_WAIST", target)
+        eq(A.Plan(alt).rows[6].best, item, "equivalent equipped piece stays selected")
+        item.loc, item.slot = "bag", nil
+        eq(A.Plan(alt).rows[6].best, spare, "prefer exact source between equivalent spares")
+    end
+end
 
 -- Honor gear and Jeweler's Settings share one wallet. Use distinct synthetic
 -- prices so a lookup in the Conquest table cannot accidentally pass.
@@ -435,6 +529,67 @@ eq(A.Plan(c).rows[1].slotStatus,"unknown","truncated link is not evidence of a m
 c.stale = true
 eq(A.Plan(c).rows[10].slotStatus,"unknown","stale season needs a new snapshot")
 
+-- A varnished helm meets its gear target but takes a PvE socket item.
+-- Neither that recommendation nor its cost can use a held PvP setting.
+do
+    local alt=character(1,6,9,11)
+    local helm=add(alt,"varnished","INVTYPE_HEAD","tier",1,"pve")
+    helm.enchantID=8017
+    local waist=add(alt,"waist","INVTYPE_WAIST","conquest",6,"none")
+    local wrist=add(alt,"wrist","INVTYPE_WRIST","conquest",9,"none")
+    local ring=add(alt,"ring","INVTYPE_FINGER","conquest",11,"empty")
+    ring.enchantID=123
+    alt.stock.setting=1
+    local plan=A.Plan(alt)
+    eq(plan.checkSockets,true,"check sockets by default")
+    eq(plan.rows[1].done,true,"varnished helm satisfies target")
+    eq(plan.rows[1].slotStatus,"unfinished","varnished helm needs a PvE socket")
+    eq(plan.sockets.jewelbinders,1,"one missing PvE socket")
+    eq(plan.sockets.missing,2,"only PvP sockets count as missing settings")
+    eq(plan.sockets.buy,1,"one PvP setting covered by stock")
+    eq(plan.reagent.need,3,"PvE socket needs no PvP reagents")
+    eq(plan.honor.gross,5000,"only uncovered PvP socket costs Honor")
+    eq(plan.sockets.optionalHonor,7500,"no optional Honor for PvE")
+    alt.choices[1]={mode="ignore"}
+    eq(A.Plan(alt).sockets.jewelbinders,0,"ignored helm excluded")
+    alt.choices[1]={pin="bank"}
+    local spare=add(alt,"bank","INVTYPE_HEAD","tier",nil,"pve")
+    spare.loc="bank"
+    plan=A.Plan(alt)
+    eq(plan.rows[1].bestDetails.socket,"pve","show the bank item's socket type")
+    eq(plan.sockets.deferred,1,"defer PvE socket until replacement equipped")
+    eq(plan.sockets.jewelbinders,0,"neither deferred nor banked item counted")
+    plan=A.Plan(alt,nil,nil,true,false)
+    eq(plan.checkSockets,false,"socket checks disabled")
+    eq(plan.rows[1].bestDetails.socket,nil,"hide bank recommendation")
+    eq(plan.sockets.deferred,0,"no deferred suggestions when disabled")
+    alt.choices[1]=nil
+    wrist.socket="unknown"
+    alt.stock.setting=nil
+    plan=A.Plan(alt,nil,nil,true,false)
+    eq(plan.rows[1].socket,nil,"hide missing PvE socket")
+    eq(plan.rows[6].socket,nil,"hide missing PvP socket")
+    eq(plan.rows[9].socket,nil,"hide unknown socket eligibility")
+    for _,slot in ipairs({1,6,9}) do
+        eq(plan.rows[slot].slotStatus,"complete","no socket penalty on slot "..slot)
+    end
+    eq(plan.honor.partial,false,"unknown stock and eligibility do not affect Honor")
+    eq(plan.sockets.jewelbinders,0,"no PvE recommendations")
+    eq(plan.sockets.missing,0,"no PvP recommendations")
+    eq(plan.honor.gross,0,"no Honor cost")
+    eq(plan.reagent.need,0,"no reagent cost")
+    eq(plan.rows[11].slotStatus,"unfinished","jewelry still needs a gem")
+    eq(helm.socket,"pve","toggle leaves saved data intact")
+    waist.socket,wrist.socket="gem","empty"
+    plan=A.Plan(alt,nil,nil,true,false)
+    eq(plan.sockets.socketed,2,"existing sockets stay visible")
+    eq(plan.sockets.empty,2,"count both wrist and ring gems needed")
+    eq(plan.rows[9].slotStatus,"unfinished","existing wrist socket still needs a gem")
+    plan=A.Plan(alt)
+    eq(plan.sockets.jewelbinders,1,"re-enable PvE recommendation")
+    eq(plan.honor.partial,false,"PvE-only plan needs no PvP stock information")
+end
+
 -- Read equipped sockets independently of best-owned matches and purchases.
 c = character(1,2,6,9,11,12)
 add(c,"helm","INVTYPE_HEAD","conquest",1,"none")
@@ -496,6 +651,7 @@ local function exhaustive(snapshot, ownership)
         local maximum = visit(i+1)
         for _, item in ipairs(snapshot.items) do
             local eligible = mode == item.kind or (mode == "conquest" and item.kind == "tier")
+                or (mode == "bloody" and item.kind == "honor") or (mode == "honor" and item.kind == "bloody")
                 or (mode == "auto" and (item.kind == "conquest" or item.kind == "tier" or item.kind == "craft"))
             local group = item.unique
             if eligible and item.equipLoc == locations[math.ceil(i/2)] and not used[item]

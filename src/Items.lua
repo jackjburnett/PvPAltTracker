@@ -14,13 +14,14 @@ local armor = {
     INVTYPE_CLOAK=true,
 }
 
--- Preserve empty fields. Only read the primary bonus list. A modifier, gem
--- or relic ID coinciding with a PvP bonus is not evidence of PvP scaling.
+-- Only the primary bonus list can prove scaling or socket eligibility.
+-- The separate type/value pairs may carry the original Catalyst item ID
+-- (modifier 64, redirected base stats). Gem and relic fields are unrelated.
 local function decode(link)
     local raw = link:match("item:([^|]+)")
     local bonuses, gems, lastGem = {}, {}, 0
     if not raw then return bonuses, gems, lastGem end
-    local count, i = 0, 0
+    local i, lastBonus, lastModifier, key, original = 0, 13
     for field in (raw..":"):gmatch("([^:]*):") do
         i = i + 1
         local n = tonumber(field) or 0
@@ -28,20 +29,52 @@ local function decode(link)
             lastGem = i - 2
             gems[lastGem] = true
         end
-        if i == 13 then count = n end
-        if i > 13 and n > 0 then bonuses[n] = true end
-        if i >= 13 + count then break end
+        if i == 13 then
+            lastBonus = i + n
+        elseif i > 13 and i <= lastBonus then
+            if n > 0 then bonuses[n] = true end
+        elseif i == lastBonus + 1 then
+            lastModifier = i + 2*n
+        elseif i > lastBonus + 1 then
+            if not key then key = n
+            else
+                if key == 64 and n > 0 then original = n end
+                key = nil
+            end
+        end
+        if lastModifier and i >= lastModifier then break end
     end
-    return bonuses, gems, lastGem
+    return bonuses, gems, lastGem, original
+end
+
+-- The Catalyst can change the item ID without granting a set bonus. Likewise
+-- Lacquer and Varnish add scaling to a PvE item. The instance bonus is what
+-- matters for purchases. Keep the more specific tier and recipe identities.
+local b = season.bonus
+local conquestLevel, starterLevel = season.scale[b.conquest], season.scale[b.honor]
+local function scaledKind(id, setID, level, bonus)
+    if level == conquestLevel then
+        if season.catalog[id] == "competitor" then return "craft" end
+        if setID and setID >= season.tierMin and setID <= season.tierMax then return "tier" end
+        return "conquest"
+    elseif level == starterLevel then
+        return bonus == b.bloody and "bloody" or "honor"
+    end
 end
 
 local function classify(id, setID, bonuses)
     local template = season.catalog[id]
-    local b = season.bonus
-    if template == "competitor" then
-        if bonuses[b.conquest] or bonuses[b.epicCraft] then
+    local bonus = bonuses[b.conquest] and b.conquest or bonuses[b.bloody] and b.bloody
+        or bonuses[b.honor] and b.honor
+    if bonus then
+        local level = season.scale[bonus]
+        local kind = scaledKind(id, setID, level, bonus)
+        local source = kind == "tier" and "Tier set "..setID.." + PvP bonus " or "PvP bonus "
+        return kind, source..bonus, level
+    elseif template == "competitor" then
+        if bonuses[b.epicCraft] then
             return "craft", "Gladiator Heraldry", season.scale[b.conquest]
-        elseif bonuses[b.honor] or bonuses[b.honorCraft] then
+        elseif bonuses[b.honorCraft] then
             return "honor", "Aspirant Heraldry", season.scale[b.honor]
         elseif bonuses[b.oldConquest] or bonuses[b.oldHonor] or bonuses[b.oldEpicCraft] or bonuses[b.oldHonorCraft] then
             return "old", "Previous Heraldry"
@@ -50,18 +83,56 @@ local function classify(id, setID, bonuses)
     elseif template then
         return template, "Vendor item ID "..id, season.scale[b[template]]
     end
-    if bonuses[b.conquest] then
-        if setID and setID >= season.tierMin and setID <= season.tierMax then
-            return "tier", "Tier set "..setID.." + PvP bonus "..b.conquest, season.scale[b.conquest]
-        end
-        return "unknown", "PvP scaling on unrecognized item", season.scale[b.conquest]
-    elseif bonuses[b.honor] or bonuses[b.bloody] then
-        local key = bonuses[b.honor] and b.honor or b.bloody
-        return "unknown", "PvP scaling on unrecognized item", season.scale[key]
-    elseif bonuses[b.oldConquest] or bonuses[b.oldHonor] or bonuses[b.oldBloody] then
+    if bonuses[b.oldConquest] or bonuses[b.oldHonor] or bonuses[b.oldBloody] then
         return "old", "Previous PvP scaling"
     end
     return "other", "No recognized PvP template or bonus"
+end
+
+-- The two socket items have independent eligibility markers. A 344 PvP
+-- Varnish can leave the PvE marker intact. Never infer PvE from a missing
+-- PvP marker, or spend Honor on an ambiguous conversion.
+local function noSocket(item, bonuses)
+    if not season.settingSlots[item.equipLoc] then return nil end
+    if item.kind == "old" then return "ineligible" end
+    if item.kind == "unknown" or bonuses[b.settingApplied] or bonuses[b.jewelbinderApplied] then
+        return "unknown"
+    end
+    local template = season.catalog[item.id]
+    local origin = season.catalog[item.originalID]
+    local pvp = bonuses[b.settingEligible] or season.eligible[template] or template == "competitor"
+        or season.eligible[origin]
+    if bonuses[b.jewelbinderEligible] then return pvp and "unknown" or "pve" end
+    if pvp and season.eligible[item.kind] then return "none" end
+    if item.pvpLevel or item.originalID then return "unknown" end
+    return "ineligible"
+end
+
+-- Old snapshots stored the PvP level even when the item's template was
+-- unrecognized. Repair them offline, including bank items, without querying
+-- another character's inventory or changing any GUIDs, pins or targets.
+function A.UpgradeItemScaling(c)
+    if c.season and c.season ~= A.SeasonKey(season.expansion, season.display) then return end
+    for _, item in ipairs(c.items) do
+        local bonuses = {}
+        if item.link then
+            local ids, _, _, original = decode(item.link)
+            bonuses, item.originalID = ids, original
+        end
+        if item.kind == "unknown" or item.kind == "other" then
+            local kind, source, level = classify(item.id, nil, bonuses)
+            if not level then
+                level = item.pvpLevel
+                kind, source = scaledKind(item.id, nil, level), "Saved PvP scaling"
+            end
+            if kind and level then
+                item.kind, item.source, item.pvpLevel = kind, source, level
+            end
+        end
+        if item.socketCount == 0 and item.link and season.settingSlots[item.equipLoc] then
+            item.socket = noSocket(item, bonuses)
+        end
+    end
 end
 
 -- Abort the affected snapshot rather than branching on or persisting a secret.
@@ -88,7 +159,27 @@ local function itemLevel(location, link)
     end
 end
 
-local function sockets(item, equipped, linked, lastGem)
+-- Only accept the full localized PvP effect. An ordinary level line (even
+-- 344), a stat, a set description or an unrelated proc is not scaling.
+local tooltipLevels = {}
+if type(PVP_ITEM_LEVEL_TOOLTIP) == "string" then
+    for _, level in ipairs({conquestLevel, starterLevel}) do
+        local ok, text = pcall(string.format, PVP_ITEM_LEVEL_TOOLTIP, level)
+        if ok then tooltipLevels[text] = level end
+    end
+end
+
+local function readScalingLine(item, setID, text)
+    if not plain(text) then return end
+    local effect = text:gsub("|c%x%x%x%x%x%x%x%x",""):gsub("|cn[%w_]+:",""):gsub("|r","")
+    local level = tooltipLevels[effect]
+    if level then
+        item.kind = scaledKind(item.id, setID, level)
+        item.source, item.pvpLevel = "PvP scaling on item tooltip", level
+    end
+end
+
+local function inspectItem(item, equipped, bonuses, linked, lastGem, setID)
     local link = item.link
     local total = plain(C_Item.GetItemNumSockets(link))
     local added = plain(C_Item.GetItemNumAddedSockets(link))
@@ -103,16 +194,19 @@ local function sockets(item, equipped, linked, lastGem)
             count = math.max(count, index)
         end
     end
-    -- Limit structured tooltip fallback to equipped items. Never build
-    -- tooltips for every unsocketed piece in a character's bags or bank.
-    if equipped and count == 0 and C_TooltipInfo and C_TooltipInfo.GetHyperlink then
+    -- Share the existing equipped tooltip read. Bags and bank use the
+    -- instance bonus list without building hundreds of tooltips per scan.
+    local needLevel = not item.pvpLevel and item.kind ~= "old" and next(tooltipLevels) ~= nil
+    local needSockets = count == 0
+    if equipped and (needSockets or needLevel) and C_TooltipInfo and C_TooltipInfo.GetHyperlink then
         local tip = plain(C_TooltipInfo.GetHyperlink(link))
         if tip then
             for _, line in ipairs(plain(tip.lines) or {}) do
                 local kind = plain(plain(line).type)
-                if kind == Enum.TooltipDataLineType.GemSocketEnchantment then
+                if needLevel and not item.pvpLevel then readScalingLine(item, setID, line.leftText) end
+                if needSockets and kind == Enum.TooltipDataLineType.GemSocketEnchantment then
                     count, filled = count + 1, filled + 1
-                elseif kind == Enum.TooltipDataLineType.GemSocket then
+                elseif needSockets and kind == Enum.TooltipDataLineType.GemSocket then
                     count = count + 1
                 end
             end
@@ -121,17 +215,15 @@ local function sockets(item, equipped, linked, lastGem)
     if count == 0 and (total ~= 0 or added ~= 0) then return "unknown" end
     item.socketCount, item.gemCount = count, filled
     if count > 0 then return filled == count and "gem" or "empty" end
-    if not season.settingSlots[item.equipLoc] then return nil end
-    if item.kind == "unknown" then return "unknown" end
-    if season.eligible[item.kind] then return "none" end
-    return "ineligible"
+    return noSocket(item, bonuses)
 end
 
 local function describe(uid, id, link, equipLoc, icon, subClass, equipped)
     local name, _, _, _, _, _, _, _, _, _, _, _, _, _, _, setID = C_Item.GetItemInfo(link)
     if not plain(name) then return end
     local item = {uid=uid, id=id, link=link, name=name, icon=icon, equipLoc=equipLoc}
-    local bonuses, linked, lastGem = decode(link)
+    local bonuses, linked, lastGem, original = decode(link)
+    item.originalID = original
     item.kind, item.source, item.pvpLevel = classify(id, plain(setID), bonuses)
     item.weapon = weaponKeys[equipLoc]
     if item.weapon and (season.caster[id] or (equipLoc == "INVTYPE_RANGEDRIGHT" and subClass == 19)) then
@@ -144,7 +236,7 @@ local function describe(uid, id, link, equipLoc, icon, subClass, equipped)
     elseif plain(unique) then
         item.unique, item.uniqueLimit = "item:"..id, 1
     end
-    item.socket = sockets(item, equipped, linked, lastGem)
+    item.socket = inspectItem(item, equipped, bonuses, linked, lastGem, setID)
     return item
 end
 
